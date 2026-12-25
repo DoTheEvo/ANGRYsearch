@@ -1,7 +1,12 @@
-# ANGRYsearch 2 (rewrite, in progress)
+# ANGRYsearch 2 (rewrite, beta)
 
 Instant full-path file search for Linux, with a desktop and a terminal version.
-Not released yet.
+
+Packages for Arch are among the [releases](https://github.com/DoTheEvo/ANGRYsearch/releases):
+`angry` is the terminal version, for the desktop version take `angrysearch` too.
+Install the downloaded files with `sudo pacman -U`.
+
+To build it yourself:
 
     cargo build --release
     target/release/angry

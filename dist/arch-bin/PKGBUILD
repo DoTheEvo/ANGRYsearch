@@ -3,7 +3,7 @@
 # updpkgsums and makepkg --printsrcinfo > .SRCINFO
 pkgbase=angrysearch-bin
 pkgname=(angry-bin angrysearch-bin)
-pkgver=2.0.0
+pkgver=2.0.0beta1
 pkgrel=1
 arch=(x86_64)
 url='https://github.com/DoTheEvo/ANGRYsearch'
@@ -13,7 +13,8 @@ options=(!strip !debug)
 source=("$url/releases/download/v$pkgver/angry-$pkgver-1-x86_64.pkg.tar.zst"
         "$url/releases/download/v$pkgver/angrysearch-$pkgver-1-x86_64.pkg.tar.zst")
 noextract=("${source[@]##*/}")
-sha256sums=(SKIP SKIP)
+sha256sums=(eb48df4fb863262f9ba02bbf348a9a3b61588ec43ea17853b61bd579a1fd65bf
+            b94eeac005ecfbfa59e162767568e8ac1853a2b14be9541f1d09f75586a0e1b8)
 
 package_angry-bin() {
   pkgdesc='Instant file search as you type, terminal version'

@@ -1,5 +1,5 @@
 post_upgrade() {
-  if [ "$(vercmp "$2" 2.0.0dev)" -lt 0 ]; then
+  if [ "$(vercmp "$2" 2.0.0alpha)" -lt 0 ]; then
     cat <<'MSG'
 ANGRYsearch 2 is a complete rewrite with its own settings and index.
 

@@ -24,9 +24,18 @@ prepare() {
   cargo fetch --locked
 }
 
+# The same for building and testing, or everything is compiled twice.
+_cargo_env() {
+  export CARGO_TARGET_DIR=target CARGO_NET_OFFLINE=true
+  # Error messages would contain the home folder of who builds this.
+  [[ $RUSTFLAGS == *remap-path* ]] ||
+    RUSTFLAGS+=" --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$srcdir=/src"
+  export RUSTFLAGS
+}
+
 build() {
   cd "$pkgbase"
-  export CARGO_TARGET_DIR=target CARGO_NET_OFFLINE=true
+  _cargo_env
   cargo build --release --locked -p angrysearch-tui
   cmake -S gui -B target/gui -G Ninja -DCMAKE_BUILD_TYPE=None
   cmake --build target/gui
@@ -34,7 +43,7 @@ build() {
 
 check() {
   cd "$pkgbase"
-  export CARGO_TARGET_DIR=target CARGO_NET_OFFLINE=true
+  _cargo_env
   cargo test --release --locked
   ctest --test-dir target/gui --output-on-failure
 }
