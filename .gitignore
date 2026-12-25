@@ -1,0 +1,7 @@
+target/
+/dist/arch/*
+!/dist/arch/PKGBUILD
+!/dist/arch/angrysearch.install
+/dist/arch-bin/*
+!/dist/arch-bin/PKGBUILD
+!/dist/arch-bin/angrysearch.install

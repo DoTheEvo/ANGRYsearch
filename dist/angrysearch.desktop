@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ANGRYsearch
+GenericName=File Search
+Comment=Instant file search
+Exec=angrysearch
+Icon=angrysearch
+Terminal=false
+Categories=Utility;Qt;
+Keywords=find;files;locate;
+StartupWMClass=angrysearch

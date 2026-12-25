@@ -1,0 +1,15 @@
+[package]
+name = "angrysearch-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+crc32fast = "1"
+memchr = "2"
+rayon = "1"
+regex = "1"
+rustix = { version = "1", features = ["fs"] }
+serde = { version = "1.0.230", features = ["derive"] }
+toml_edit = { version = "0.25.22", features = ["serde"] }
+unicode-normalization = "0.1"

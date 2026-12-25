@@ -1,0 +1,9 @@
+[package]
+name = "angrysearch-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+angrysearch-core = { path = "../core" }
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }

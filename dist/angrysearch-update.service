@@ -1,0 +1,11 @@
+[Unit]
+Description=Update the ANGRYsearch index
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/angrysearch-update --background
+Nice=19
+CPUWeight=idle
+IOSchedulingClass=idle
+# A scan of a dead server may not be killable. Do not wait for it.
+TimeoutStopSec=10

@@ -1,0 +1,67 @@
+# For trying the package before the release. It is built from the last commit of
+# the local rewrite branch, so nothing has to be on GitHub.
+pkgbase=angrysearch
+pkgname=(angry angrysearch)
+pkgver=2.0.0dev
+pkgrel=1
+arch=(x86_64)
+url='https://github.com/DoTheEvo/ANGRYsearch'
+license=(GPL-2.0-only)
+makedepends=(cargo cmake git libxcb ninja qt6-base)
+# The linker for C++ cannot optimize across Rust code.
+options=(!lto)
+source=("$pkgbase::git+file://$(git -C "$startdir" rev-parse --show-toplevel)#branch=rewrite")
+sha256sums=(SKIP)
+
+pkgver() {
+  cd "$pkgbase"
+  printf '2.0.0dev.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd "$pkgbase"
+  export CARGO_TARGET_DIR=target
+  cargo fetch --locked
+}
+
+build() {
+  cd "$pkgbase"
+  export CARGO_TARGET_DIR=target CARGO_NET_OFFLINE=true
+  cargo build --release --locked -p angrysearch-tui
+  cmake -S gui -B target/gui -G Ninja -DCMAKE_BUILD_TYPE=None
+  cmake --build target/gui
+}
+
+check() {
+  cd "$pkgbase"
+  export CARGO_TARGET_DIR=target CARGO_NET_OFFLINE=true
+  cargo test --release --locked
+  ctest --test-dir target/gui --output-on-failure
+}
+
+package_angry() {
+  pkgdesc='Instant file search as you type, terminal version'
+  depends=(gcc-libs glibc)
+  optdepends=('xdg-utils: open files with their default programs'
+              'yazi: show results in it')
+
+  cd "$pkgbase"
+  install -Dm755 -t "$pkgdir/usr/bin" target/release/{angry,angrysearch-update}
+  # Its name until the release.
+  ln -s angry "$pkgdir/usr/bin/angrysearch-tui"
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/user" dist/angrysearch-update.{service,timer}
+  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md
+}
+
+package_angrysearch() {
+  pkgdesc='Instant file search as you type, desktop version'
+  # Both read the same index, so they have to be of the same version.
+  depends=("angry=$pkgver" dbus gcc-libs glibc libxcb qt6-base xdg-utils)
+  optdepends=('qt6-svg: icons of most icon themes')
+  install=angrysearch.install
+
+  cd "$pkgbase"
+  install -Dm755 -t "$pkgdir/usr/bin" target/release/angrysearch
+  install -Dm644 -t "$pkgdir/usr/share/applications" dist/angrysearch.desktop
+  install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/apps" dist/angrysearch.svg
+}

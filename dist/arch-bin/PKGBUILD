@@ -1,0 +1,39 @@
+# For the AUR, as angrysearch-bin. Repackages the packages of a GitHub release,
+# which are made with ../arch/PKGBUILD. For a new version: set pkgver, then run
+# updpkgsums and makepkg --printsrcinfo > .SRCINFO
+pkgbase=angrysearch-bin
+pkgname=(angry-bin angrysearch-bin)
+pkgver=2.0.0
+pkgrel=1
+arch=(x86_64)
+url='https://github.com/DoTheEvo/ANGRYsearch'
+license=(GPL-2.0-only)
+# Already stripped.
+options=(!strip !debug)
+source=("$url/releases/download/v$pkgver/angry-$pkgver-1-x86_64.pkg.tar.zst"
+        "$url/releases/download/v$pkgver/angrysearch-$pkgver-1-x86_64.pkg.tar.zst")
+noextract=("${source[@]##*/}")
+sha256sums=(SKIP SKIP)
+
+package_angry-bin() {
+  pkgdesc='Instant file search as you type, terminal version'
+  depends=(gcc-libs glibc)
+  optdepends=('xdg-utils: open files with their default programs'
+              'yazi: show results in it')
+  provides=("angry=$pkgver")
+  conflicts=(angry)
+
+  bsdtar -xf "angry-$pkgver-1-x86_64.pkg.tar.zst" -C "$pkgdir" usr
+}
+
+package_angrysearch-bin() {
+  pkgdesc='Instant file search as you type, desktop version'
+  # Both read the same index, so they have to be of the same version.
+  depends=("angry-bin=$pkgver" dbus gcc-libs glibc libxcb qt6-base xdg-utils)
+  optdepends=('qt6-svg: icons of most icon themes')
+  provides=("angrysearch=$pkgver")
+  conflicts=(angrysearch)
+  install=angrysearch.install
+
+  bsdtar -xf "angrysearch-$pkgver-1-x86_64.pkg.tar.zst" -C "$pkgdir" usr
+}

@@ -1,0 +1,16 @@
+[index]
+root = "/"                # index from here
+exclude = []              # ["name", "parent/name", "/full/path"]
+network = []              # include specific network mounts, ["/mnt"]
+include_network = false   # include all network drives
+
+[desktop]
+style = "ember"           # ember, soft, terminal, monokai
+theme = "system"          # system, dark, light
+text_size = 0             # 0 = system size
+file_manager = ""         # opens folders, "dolphin", empty = system default
+close_on_open = false     # quit after opening a file or folder
+
+[terminal]
+file_manager = ""         # opens folders, "yazi", empty = cd there
+close_on_open = false     # quit after opening a file or folder

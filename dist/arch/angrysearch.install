@@ -1,0 +1,15 @@
+post_upgrade() {
+  if [ "$(vercmp "$2" 2.0.0dev)" -lt 0 ]; then
+    cat <<'MSG'
+ANGRYsearch 2 is a complete rewrite with its own settings and index.
+
+  * If you update the database of version 1 from cron or a script of yours,
+    remove that. Instead run, as your user:
+      angry --hourly on
+  * Version 1 left these behind, and they can be deleted:
+      ~/.config/angrysearch/angrysearch.conf
+      ~/.cache/angrysearch/angry_database.db
+  * There is now a terminal version too: angry
+MSG
+  fi
+}
