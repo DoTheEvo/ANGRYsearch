@@ -28,6 +28,11 @@ pub fn file_manager(command: &str) -> Option<&str> {
     FILE_MANAGERS.contains(&name).then_some(name)
 }
 
+pub fn is_installed(program: &str) -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).any(|dir| dir.join(program).is_file())
+}
+
 /// Returns once it has ended.
 pub fn run(command: &str, path: &Path) -> Result<(), String> {
     // By the shell, as it may have options and quotes.

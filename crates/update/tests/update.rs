@@ -164,6 +164,10 @@ fn hung_drive_does_not_hold_up_others() {
     let errors = succeeded(w.broken(&["--all", "--give-up", "2"]).output().unwrap());
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(errors.contains("nas: not responding"), "{errors}");
+    let kept = || fs::read_to_string(w.base.join("state/angrysearch/update-problems")).unwrap();
+    assert!(kept().contains("nas: not responding"), "{}", kept());
+    let status = String::from_utf8(w.command(&["--status"]).output().unwrap().stdout).unwrap();
+    assert!(status.contains("last problems, 0 min ago:\n  ") && status.contains("nas: not"), "{status}");
     assert_eq!((w.state("nas"), w.state("share")), (State::Stalled, State::Ok));
     let files = w.files();
     assert!(
@@ -271,12 +275,14 @@ fn says_which_network_drives_are_left_out() {
     let said = |args: &[&str]| {
         let out = w.command(args).output().unwrap();
         assert!(out.status.success());
-        String::from_utf8(out.stderr).unwrap()
+        // It is not a problem.
+        assert!(out.stderr.is_empty() && !w.base.join("state/angrysearch/update-problems").exists());
+        String::from_utf8(out.stdout).unwrap()
     };
     let (nas, share) = (w.root.join("nas"), w.root.join("share"));
     write("");
     let text = said(&["--all"]);
-    assert!(text.contains(&format!("not included: {}, {}.", nas.display(), share.display())), "{text}");
+    assert!(text.contains(&format!("left out: {}, {}.", nas.display(), share.display())), "{text}");
     assert!(w.index().find_file(&nas.join("films/dune.mkv")).is_none());
     // Not again, as that may be on purpose.
     assert_eq!(said(&["--all"]), "");
@@ -326,7 +332,7 @@ fn switches_hourly_updates() {
     };
     // On all the same if it cannot go on after logging out, and it says so.
     fs::write(w.base.join("refuse"), "").unwrap();
-    assert!(hourly("on").ends_with("hourly updates stop when you log out: refused"));
+    assert!(hourly("on").contains("log out: refused. To fix: sudo loginctl enable-linger "));
     assert!(w.base.join("on").exists());
     fs::remove_file(w.base.join("refuse")).unwrap();
     assert_eq!(hourly("on"), "hourly updates: on");

@@ -71,23 +71,73 @@ impl Hits {
 
 enum Term {
     Plain(Box<Finder<'static>>),
+    /// The same, but in the name of the entry itself.
+    Name(Box<Finder<'static>>),
     /// A word containing `/`, split on it: the first part must end a name, the
     /// last must start one, those between must be whole names.
     Slashed(Vec<Vec<u8>>),
 }
 
 enum Mode {
-    Words { terms: Vec<Term>, wanted: u32, unwanted: u32 },
+    Words { terms: Vec<Term>, wanted: u32, unwanted: u32, no_dirs: bool, no_files: bool },
     Regex(regex::bytes::Regex),
 }
 
 pub struct Query(Mode);
 
+/// What the typed text is compared with. In the order of switching.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SearchBy {
+    #[default]
+    Path,
+    Name,
+    Regex,
+}
+
+impl SearchBy {
+    pub const ALL: [SearchBy; 3] = [SearchBy::Path, SearchBy::Name, SearchBy::Regex];
+
+    pub fn next(self) -> SearchBy {
+        SearchBy::ALL[(self as usize + 1) % 3]
+    }
+}
+
 impl Query {
-    /// Words in any order. `-word` excludes, `"two words"` keeps spaces.
+    pub fn new(text: &str, by: SearchBy) -> Result<Query, QueryError> {
+        match by {
+            SearchBy::Path => Query::words(text),
+            SearchBy::Name => Query::parse(text, true),
+            SearchBy::Regex => Query::regex(text),
+        }
+    }
+
+    /// Words in any order. `-word` excludes, `"two words"` keeps spaces. A `/` on
+    /// its own is for folders only, and `-/` for files only. `//word` or `word//` has to
+    /// be in the name, not anywhere in the path, and a `//` on its own is for all words.
     pub fn words(text: &str) -> Result<Query, QueryError> {
+        Query::parse(text, false)
+    }
+
+    fn parse(text: &str, mut all_in_name: bool) -> Result<Query, QueryError> {
         let (mut terms, mut wanted, mut unwanted) = (Vec::new(), 0u32, 0u32);
+        let (mut no_dirs, mut no_files) = (false, false);
         for (word, negative) in split_words(text) {
+            if word == "/" {
+                *(if negative { &mut no_dirs } else { &mut no_files }) = true;
+                continue;
+            }
+            // Nothing in a path has two slashes in a row, so they are free for this.
+            let (front, back) = (word.starts_with("//"), word.ends_with("//"));
+            let in_name = front || back;
+            let bare = if front { word.trim_start_matches('/') } else { &word };
+            let bare = if back { bare.trim_end_matches('/') } else { bare };
+            if bare.is_empty() {
+                // With a `-` it is a word still being typed.
+                all_in_name |= !negative;
+                continue;
+            }
+            let slash = |at: bool| if at && bare.contains('/') { "/" } else { "" };
+            let word = format!("{}{bare}{}", slash(front), slash(back));
             if terms.len() == MAX_WORDS {
                 return Err(QueryError::TooManyWords);
             }
@@ -101,10 +151,15 @@ impl Query {
             terms.push(if word.contains(&b'/') {
                 Term::Slashed(word.split(|b| *b == b'/').map(<[u8]>::to_vec).collect())
             } else {
-                Term::Plain(Box::new(Finder::new(&word).into_owned()))
+                let finder = Box::new(Finder::new(&word).into_owned());
+                if in_name { Term::Name(finder) } else { Term::Plain(finder) }
             });
         }
-        Ok(Query(Mode::Words { terms, wanted, unwanted }))
+        if all_in_name {
+            let to_name = |term| if let Term::Plain(f) = term { Term::Name(f) } else { term };
+            terms = terms.into_iter().map(to_name).collect();
+        }
+        Ok(Query(Mode::Words { terms, wanted, unwanted, no_dirs, no_files }))
     }
 
     /// Case-insensitive regular expression on names only, not whole paths.
@@ -126,10 +181,12 @@ impl Query {
             }
             Mode::Words { terms, wanted, .. } => {
                 let (folded, origin) = fold_with_origin(path);
+                let name = path.iter().rposition(|b| *b == b'/').map_or(0, |i| i + 1);
                 for (_, term) in terms.iter().enumerate().filter(|(i, _)| wanted & (1 << i) != 0) {
                     let joined;
+                    let from = if matches!(term, Term::Name(_)) { name } else { 0 };
                     let word = match term {
-                        Term::Plain(f) => f.needle(),
+                        Term::Plain(f) | Term::Name(f) => f.needle(),
                         Term::Slashed(parts) => {
                             joined = parts.join(&b'/');
                             &joined
@@ -138,7 +195,8 @@ impl Query {
                     if !word.is_empty() {
                         found.extend(
                             memchr::memmem::find_iter(&folded, word)
-                                .map(|at| origin[at].start..origin[at + word.len() - 1].end),
+                                .map(|at| origin[at].start..origin[at + word.len() - 1].end)
+                                .filter(|r| r.start >= from),
                         );
                     }
                 }
@@ -158,7 +216,13 @@ impl Query {
 
     pub fn run(&self, index: &Index) -> Hits {
         match &self.0 {
-            Mode::Words { terms, wanted, unwanted } => run_words(index, terms, *wanted, *unwanted),
+            Mode::Words { terms, wanted, unwanted, no_dirs, no_files } => {
+                let mut hits = run_words(index, terms, *wanted, *unwanted, !no_files);
+                if *no_dirs {
+                    hits.dirs.clear();
+                }
+                hits
+            }
             Mode::Regex(re) => Hits {
                 dirs: regex_names(&index.dirs, re),
                 files: regex_names(&index.files, re),
@@ -188,18 +252,22 @@ fn split_words(text: &str) -> Vec<(String, bool)> {
     }
 }
 
-fn run_words(index: &Index, terms: &[Term], wanted: u32, unwanted: u32) -> Hits {
+fn run_words(index: &Index, terms: &[Term], wanted: u32, unwanted: u32, with_files: bool) -> Hits {
+    let file_count = if with_files { index.files.len() } else { 0 };
     if terms.is_empty() {
         let all = |n: usize| (0..n as u32).into_par_iter().collect();
-        return Hits { dirs: all(index.dirs.len()), files: all(index.files.len()), files_first: false };
+        return Hits { dirs: all(index.dirs.len()), files: all(file_count), files_first: false };
     }
     let [dirs_folded, files_folded] = index.folded();
     let keep = |mask: u32| mask & wanted == wanted && mask & unwanted == 0;
+    // What is below a folder has all of its words, except those meant for names.
+    let passed_on = terms.iter().enumerate().filter(|(_, t)| !matches!(t, Term::Name(_)));
+    let passed_on = passed_on.fold(0u32, |bits, (i, _)| bits | 1 << i);
 
     let endings: Vec<Option<Vec<bool>>> = terms
         .iter()
         .map(|t| match t {
-            Term::Plain(_) => None,
+            Term::Plain(_) | Term::Name(_) => None,
             Term::Slashed(parts) => Some(slash_parents(index, parts)),
         })
         .collect();
@@ -209,7 +277,7 @@ fn run_words(index: &Index, terms: &[Term], wanted: u32, unwanted: u32) -> Hits 
         let mut masks = vec![0u32; end - start];
         for (i, term) in terms.iter().enumerate() {
             match term {
-                Term::Plain(f) => mark_plain(names, start, &mut masks, f, 1 << i),
+                Term::Plain(f) | Term::Name(f) => mark_plain(names, start, &mut masks, f, 1 << i),
                 Term::Slashed(parts) => {
                     let ok = endings[i].as_ref().unwrap();
                     let last = parts.last().unwrap();
@@ -231,16 +299,16 @@ fn run_words(index: &Index, terms: &[Term], wanted: u32, unwanted: u32) -> Hits 
         chunk_starts(index.dirs.len()).flat_map_iter(|s| scan(dirs_folded, &index.dir_parent, s)).collect();
     // Parents come first, so one pass carries bits all the way down.
     for d in 1..dir_masks.len() {
-        dir_masks[d] |= dir_masks[index.dir_parent[d] as usize];
+        dir_masks[d] |= dir_masks[index.dir_parent[d] as usize] & passed_on;
     }
 
-    let files: Vec<Vec<u32>> = chunk_starts(index.files.len())
+    let files: Vec<Vec<u32>> = chunk_starts(file_count)
         .map(|start| {
             let masks = scan(files_folded, &index.file_parent, start);
             let parents = &index.file_parent[start..];
             (start as u32..)
                 .zip(masks.iter().zip(parents))
-                .filter(|(_, (m, p))| keep(**m | dir_masks[**p as usize]))
+                .filter(|(_, (m, p))| keep(**m | dir_masks[**p as usize] & passed_on))
                 .map(|(id, _)| id)
                 .collect()
         })

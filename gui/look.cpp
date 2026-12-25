@@ -211,15 +211,16 @@ QString Look::styleSheet() const {
         QMainWindow, #top, QStatusBar { background: @base; }
         #top { border-bottom: 1px solid @line; }
         #search { background: transparent; border: none; padding: 4px 0; color: @text; }
-        #regex { background: #ff6a00; color: #000000; border-radius: @small; padding: 2px 8px; }
+        #by { background: #ff6a00; color: #000000; border-radius: @small; padding: 2px 8px; }
         ResultsTable { background: @base; border: none; }
         QStatusBar { border-top: 1px solid @line; }
         QStatusBar::item { border: none; }
-        #status, #notice { color: @muted; padding: 5px 7px; }
+        #status, #notice, #offline { color: @muted; padding: 5px 7px; }
+        #age { color: @muted; border-radius: @pill; margin: 3px 5px 3px 0; padding: 0.12em 0.55em; }
+        #age[lit="true"] { background: @accent; color: @onaccent; }
         #state { color: @bad; }
         #state[on="true"] { color: @good; }
-        #outcome { background: @accent; color: @onaccent; border-radius: @pill; margin: 3px 0 3px 7px; padding: 0.12em 0.55em; font-weight: bold; }
-        #outcome[problems="true"] { background: @bad; color: @onbad; }
+        #outcome { background: @bad; color: @onbad; border-radius: @pill; margin: 3px 0 3px 7px; padding: 0.12em 0.55em; font-weight: bold; }
         #heading { color: @title; font-weight: bold; }
         #top QToolButton { background: transparent; border: 1px solid transparent; border-radius: @radius; padding: 6px; }
         #top QToolButton:hover { background: @line; }

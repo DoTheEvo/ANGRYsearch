@@ -12,6 +12,8 @@ pub const TIMER: &str = "angrysearch-update.timer";
 pub const SERVICE: &str = "angrysearch-update.service";
 /// In the state folder. How many milliseconds the last update took, as systemd forgets.
 const DURATION_FILE: &str = "update-took";
+/// What went wrong the last time that something did, one per line.
+const PROBLEMS_FILE: &str = "update-problems";
 
 fn uid() -> u32 {
     std::fs::metadata("/proc/self").map_or(0, |m| m.uid())
@@ -78,7 +80,13 @@ pub fn switch(on: bool) -> Result<(), String> {
         // For oneself this needs no password.
         match run(Command::new("loginctl").args(["enable-linger", &uid().to_string()])) {
             Ok(()) => wait_for_systemd(),
-            Err(e) => problem = Some(format!("hourly updates stop when you log out: {e}")),
+            // Without polkit only root may, as on many servers.
+            Err(e) => {
+                let user = std::env::var("USER").unwrap_or_else(|_| uid().to_string());
+                problem = Some(format!(
+                    "hourly updates stop when you log out: {e}. To fix: sudo loginctl enable-linger {user}"
+                ));
+            }
         }
     }
     let (action, word) = if on { ("enable", "on") } else { ("disable", "off") };
@@ -92,9 +100,27 @@ pub fn switch(on: bool) -> Result<(), String> {
 
 /// Called by every update that went through, whoever started it.
 pub fn remember_duration(took: Duration) -> io::Result<()> {
-    let file = config::state_path(DURATION_FILE)?;
+    remember(DURATION_FILE, &took.as_millis().to_string())
+}
+
+fn remember(name: &str, text: &str) -> io::Result<()> {
+    let file = config::state_path(name)?;
     file.parent().map_or(Ok(()), std::fs::create_dir_all)?;
-    std::fs::write(file, format!("{}\n", took.as_millis()))
+    std::fs::write(file, format!("{text}\n"))
+}
+
+/// Called by every update that had some, whoever started it. Those of the time
+/// before are replaced, but an update without any keeps them.
+pub fn remember_problems(problems: &[String]) -> io::Result<()> {
+    remember(PROBLEMS_FILE, &problems.join("\n"))
+}
+
+/// The last problems, and the Unix time they are from.
+pub fn last_problems() -> Option<(i64, String)> {
+    let file = config::state_path(PROBLEMS_FILE).ok()?;
+    let text = std::fs::read_to_string(&file).ok()?;
+    let at = std::fs::metadata(file).ok()?.mtime();
+    Some((at, text.trim().to_string())).filter(|(_, text)| !text.is_empty())
 }
 
 /// How long the last update took, if there was one.

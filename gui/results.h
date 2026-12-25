@@ -68,11 +68,17 @@ class ResultsHeader : public QHeaderView {
 
 public:
     explicit ResultsHeader(QWidget *parent);
+    // Whether full paths are searched, or only names.
+    void setPathSearched(bool on);
+    bool searched(int section) const;
 
 protected:
     void paintSection(QPainter *painter, const QRect &rect, int section) const override;
     void paintEvent(QPaintEvent *event) override;
     QSize sectionSizeFromContents(int section) const override;
+
+private:
+    bool pathSearched = true;
 };
 
 class ResultsDelegate : public QStyledItemDelegate {

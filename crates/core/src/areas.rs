@@ -68,9 +68,43 @@ impl Area {
             stuck_pid: 0,
         }
     }
+}
 
-    pub fn is_offline(&self) -> bool {
-        self.state != State::Ok
+/// Whether the files of an area can be opened at the moment. Its `State` is from
+/// the last update, and drives come and go in between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Ready,
+    /// Opening a file mounts it, so nothing should be looked at before.
+    Asleep,
+    Offline(State),
+}
+
+impl Access {
+    /// Without `mounts` only the last update counts.
+    pub fn of(area: &Area, all: &[Area], mounts: Option<&Mounts>) -> Access {
+        // The top one need not be a mount itself.
+        let is_top = all.iter().all(|a| a.path.starts_with(&area.path));
+        let mount = match mounts {
+            Some(mounts) if !is_top => mounts.get(&area.path),
+            _ if area.state == State::Ok => return Access::Ready,
+            _ => return Access::Offline(area.state),
+        };
+        match (mount, area.state) {
+            (None, _) => Access::Offline(State::Missing),
+            // Being mounted does not mean that it answers again.
+            (_, State::Stalled | State::Failed) => Access::Offline(area.state),
+            (Some(MountKind::Asleep), _) => Access::Asleep,
+            (Some(_), _) => Access::Ready,
+        }
+    }
+
+    pub fn text(self) -> &'static str {
+        match self {
+            Access::Ready => State::Ok.text(),
+            Access::Asleep => "asleep",
+            Access::Offline(state) => state.text(),
+        }
     }
 }
 

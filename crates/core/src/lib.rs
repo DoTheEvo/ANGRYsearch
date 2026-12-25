@@ -13,10 +13,10 @@ pub mod sort;
 pub mod store;
 pub mod timer;
 
-pub use areas::{Area, State};
+pub use areas::{Access, Area, State};
 pub use config::Config;
 pub use filter::Filter;
 pub use index::{Index, Kind};
 pub use scan::{ScanOptions, ScanReport, scan};
-pub use search::{Hits, Query, QueryError};
+pub use search::{Hits, Query, QueryError, SearchBy};
 pub use sort::{Order, SortBy};

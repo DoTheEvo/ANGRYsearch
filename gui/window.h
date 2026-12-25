@@ -2,13 +2,13 @@
 
 #include "angry.h"
 
+#include <QLabel>
 #include <QMainWindow>
 #include <QTimer>
 #include <atomic>
 
 class QButtonGroup;
 class QHBoxLayout;
-class QLabel;
 class QLineEdit;
 class QPushButton;
 class QToolButton;
@@ -35,6 +35,8 @@ public:
     ResultsTable *table = nullptr;
     ResultsModel *model = nullptr;
     QLabel *status = nullptr;
+    // In the right corner, highlighted for a moment after an update.
+    QLabel *age = nullptr, *offline = nullptr;
     // Next to it once an update ended.
     QLabel *outcome = nullptr;
     // At the right end, for a moment at the start.
@@ -43,7 +45,8 @@ public:
 public slots:
     // Show the window wherever it is, ready for typing. See Single for `token`.
     void comeForward(const QByteArray &token);
-    void toggleRegex();
+    // Full path, name, regex, and round again.
+    void switchSearch();
     void openSettings();
     void openFile();
     void openFolder();
@@ -59,6 +62,8 @@ private:
     void build();
     void poll();
     void search();
+    void showSearchBy();
+    void sortBy(int column);
     void showOrder();
     void showStatus();
     void refresh();
@@ -74,8 +79,8 @@ private:
 
     Angry *engine = nullptr;
     std::atomic<bool> pollPending = false;
-    bool regex = false;
-    QLabel *searchIcon = nullptr, *regexSign = nullptr;
+    size_t by = 0;
+    QLabel *searchIcon = nullptr, *bySign = nullptr;
     QHBoxLayout *field = nullptr, *kindRow = nullptr;
     // Between LookChange::begins and done.
     bool lookChanging = false;

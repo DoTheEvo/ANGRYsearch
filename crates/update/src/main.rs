@@ -9,7 +9,7 @@ mod scanner;
 
 use angrysearch_core::areas::{self, Mode};
 use angrysearch_core::mounts::{self, MountKind, Mounts};
-use angrysearch_core::{Area, Config, Index, State, config, timer};
+use angrysearch_core::{Access, Area, Config, Index, State, config, timer};
 use scanner::{Job, Outcome};
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
@@ -64,7 +64,7 @@ enum Command {
 fn main() {
     let result = parse(std::env::args_os().skip(1)).and_then(|(command, options)| match command {
         Command::Update => update(&options),
-        Command::Status => status(),
+        Command::Status => status(&options),
         Command::Hourly(when) => timer::command(&when).map(|text| say(&text)).map_err(Into::into),
         Command::Forget(path) => forget(&path, &options),
         Command::Help => {
@@ -87,7 +87,11 @@ fn say(text: &str) {
     let _ = writeln!(std::io::stdout(), "{text}");
 }
 
+/// What went wrong in this update.
+static PROBLEMS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 fn complain(text: &str) {
+    PROBLEMS.lock().unwrap().push(text.replace('\n', " "));
     let _ = writeln!(std::io::stderr(), "angrysearch-update: {text}");
 }
 
@@ -182,7 +186,6 @@ fn asleep(config: &Config, mounts: &Mounts, old: &[Area]) -> Mounts {
 }
 
 fn update(options: &Options) -> Res<()> {
-    let began = Instant::now();
     let config = Config::open()?;
     let index_file = config::index_path()?;
     let Some(_lock) = lock(&index_file)? else {
@@ -193,29 +196,45 @@ fn update(options: &Options) -> Res<()> {
         }
         return Err("another update is already running".into());
     };
+    let result = update_locked(options, &config, &index_file);
+    let mut problems = PROBLEMS.lock().unwrap().clone();
+    if let Err(e) = &result
+        && problems.is_empty()
+    {
+        problems.push(e.to_string());
+    }
+    if !problems.is_empty() {
+        // They are printed too, so no reason to fail.
+        let _ = timer::remember_problems(&problems);
+    }
+    result
+}
+
+fn update_locked(options: &Options, config: &Config, index_file: &Path) -> Res<()> {
+    let began = Instant::now();
     let root = config.root.canonicalize().map_err(|e| format!("{}: {e}", config.root.display()))?;
     let mut mounts = mounts::read(&options.mountinfo)?;
     // Only now, as nothing stands in the way of making a new one.
     if options.rebuild {
-        match fs::remove_file(&index_file) {
+        match fs::remove_file(index_file) {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }
     }
-    let mut index = load(&index_file);
-    let left_out = areas::left_out(&config, &root, &mounts);
+    let mut index = load(index_file);
+    let left_out = areas::left_out(config, &root, &mounts);
     // Not from a timer, which would keep the drives from ever sleeping.
     let asleep = match options.mode {
-        Mode::All if !options.background => asleep(&config, &mounts, index.areas()),
+        Mode::All if !options.background => asleep(config, &mounts, index.areas()),
         _ => Mounts::new(),
     };
     mounts.extend(asleep.clone());
-    let mut areas = areas::plan(&config, &root, &mounts, index.areas());
+    let mut areas = areas::plan(config, &root, &mounts, index.areas());
     // Once is enough, as they may be left out on purpose.
-    if index.areas().is_empty() && !options.rebuild && !left_out.is_empty() {
-        // Said first, as front ends show the last line, and errors matter more.
+    // Front ends tell it in their own way.
+    if index.areas().is_empty() && !options.rebuild && !options.progress && !left_out.is_empty() {
         let names: Vec<String> = left_out.iter().map(|p| p.display().to_string()).collect();
-        complain(&format!("network drives are not included: {}. Add them in the settings", names.join(", ")));
+        say(&format!("network drives are left out: {}. Add them in the settings", names.join(", ")));
     }
     let fingerprint = config.fingerprint();
 
@@ -321,8 +340,8 @@ fn update(options: &Options) -> Res<()> {
                 Err(e) => return Err(e.into()),
             }
         }
-        index = areas::merge(&index, areas.clone(), &fresh, &config)?;
-        index.save(&index_file)?;
+        index = areas::merge(&index, areas.clone(), &fresh, config)?;
+        index.save(index_file)?;
         fresh.clear();
         unsaved = false;
     }
@@ -336,11 +355,12 @@ fn update(options: &Options) -> Res<()> {
     }
 }
 
-fn status() -> Res<()> {
+fn status(options: &Options) -> Res<()> {
     let index = Index::load(&config::index_path()?)?;
+    let mounts = mounts::read(&options.mountinfo).ok();
     say(&format!("{} folders, {} files", index.dir_count(), index.file_count()));
     for (a, (_, files)) in index.areas().iter().zip(index.area_counts()) {
-        let state = a.state.text();
+        let state = Access::of(a, index.areas(), mounts.as_ref()).text();
         let kind = if a.network { "network" } else { "local" };
         let age = match a.scanned_at {
             0 => "never".into(),
@@ -349,6 +369,10 @@ fn status() -> Res<()> {
         say(&format!("{state:<15}{kind:<9}{age:<14}{files:>10} files  {}", a.path.display()));
     }
     say(&timer::state());
+    if let Some((at, problems)) = timer::last_problems() {
+        say(&format!("last problems, {} min ago:", (now() - at).max(0) / 60));
+        problems.lines().for_each(|line| say(&format!("  {line}")));
+    }
     Ok(())
 }
 

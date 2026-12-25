@@ -28,14 +28,14 @@ dependencies = [
 
 [[package]]
 name = "angrysearch-bench"
-version = "2.0.0-beta1"
+version = "2.0.0-beta2"
 dependencies = [
  "angrysearch-core",
 ]
 
 [[package]]
 name = "angrysearch-core"
-version = "2.0.0-beta1"
+version = "2.0.0-beta2"
 dependencies = [
  "crc32fast",
  "memchr",
@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "angrysearch-engine"
-version = "2.0.0-beta1"
+version = "2.0.0-beta2"
 dependencies = [
  "angrysearch-core",
  "chrono",
@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "angrysearch-ffi"
-version = "2.0.0-beta1"
+version = "2.0.0-beta2"
 dependencies = [
  "angrysearch-core",
  "angrysearch-engine",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "angrysearch-tui"
-version = "2.0.0-beta1"
+version = "2.0.0-beta2"
 dependencies = [
  "angrysearch-core",
  "angrysearch-engine",
@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "angrysearch-update"
-version = "2.0.0-beta1"
+version = "2.0.0-beta2"
 dependencies = [
  "angrysearch-core",
 ]

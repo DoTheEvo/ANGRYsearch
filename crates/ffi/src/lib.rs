@@ -4,8 +4,8 @@
 #![allow(clippy::missing_safety_doc)]
 
 use angrysearch_core::config::{self, Opening, Style, Theme};
-use angrysearch_core::{Config, Filter, Kind, Order, SortBy};
-use angrysearch_engine::{Event, Session, network_drives, show};
+use angrysearch_core::{Config, Filter, Kind, Order, SearchBy, SortBy};
+use angrysearch_engine::{Event, HAD_PROBLEMS, Session, network_drives, show};
 use std::ffi::{OsStr, c_char, c_void};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::sync::mpsc::{Receiver, channel};
@@ -149,8 +149,22 @@ pub extern "C" fn angry_check_index(a: &mut Angry) {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn angry_search(a: &mut Angry, text: Text, regex: bool) {
-    a.session.search(&String::from_utf8_lossy(unsafe { text.bytes() }), regex);
+pub unsafe extern "C" fn angry_search(a: &mut Angry, text: Text, by: usize) {
+    a.session.search(&String::from_utf8_lossy(unsafe { text.bytes() }), search_by(by));
+}
+
+fn search_by(by: usize) -> SearchBy {
+    SearchBy::ALL.get(by).copied().unwrap_or_default()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn angry_start_by(a: &mut Angry, by: usize) {
+    a.session.start_by(search_by(by));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn angry_next_start_by(a: &Angry) -> usize {
+    a.session.next_start_by() as usize
 }
 
 #[unsafe(no_mangle)]
@@ -209,7 +223,7 @@ pub extern "C" fn angry_outcome(a: &Angry) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn angry_outcome_text(a: &mut Angry) -> Text {
-    a.lend(a.session.outcome().map_or("", |o| o.text()).into())
+    a.lend(HAD_PROBLEMS.into())
 }
 
 #[unsafe(no_mangle)]
@@ -282,6 +296,16 @@ pub unsafe extern "C" fn angry_open_folder(a: &Angry, path: Text) {
 #[unsafe(no_mangle)]
 pub extern "C" fn angry_status(a: &mut Angry) -> Text {
     a.lend(a.session.status().into_bytes())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn angry_index_age(a: &mut Angry) -> Text {
+    a.lend(a.session.index_age().into_bytes())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn angry_offline(a: &mut Angry) -> Text {
+    a.lend(a.session.offline().into_bytes())
 }
 
 /// To be shown quietly behind the status for a moment, mostly empty.

@@ -64,10 +64,8 @@ void Window::build() {
     input = new QLineEdit;
     input->setObjectName(QStringLiteral("search"));
     searchIcon = new QLabel;
-    regexSign = new QLabel(tr("regex"));
-    regexSign->setObjectName(QStringLiteral("regex"));
-    regexSign->hide();
-    input->setPlaceholderText(tr("Search full paths"));
+    bySign = new QLabel(tr("regex"));
+    bySign->setObjectName(QStringLiteral("by"));
     input->installEventFilter(this);
 
     updateButton = new QToolButton;
@@ -94,6 +92,7 @@ void Window::build() {
     outcome = new QLabel;
     outcome->setObjectName(QStringLiteral("outcome"));
     outcome->setTextFormat(Qt::PlainText);
+    outcome->setText("! " + toString(angry_outcome_text(engine)));
     outcome->hide();
     statusBar()->addWidget(outcome);
     statusBar()->addWidget(status, 1);
@@ -102,6 +101,16 @@ void Window::build() {
     notice->setTextFormat(Qt::PlainText);
     notice->hide();
     statusBar()->addPermanentWidget(notice);
+    offline = new QLabel;
+    offline->setObjectName(QStringLiteral("offline"));
+    offline->setTextFormat(Qt::PlainText);
+    // Rather cut off than widening the window.
+    offline->setMinimumWidth(1);
+    statusBar()->addPermanentWidget(offline);
+    age = new QLabel;
+    age->setObjectName(QStringLiteral("age"));
+    age->setTextFormat(Qt::PlainText);
+    statusBar()->addPermanentWidget(age);
     statusBar()->setSizeGripEnabled(false);
 
     // Backgrounds of plain widgets are only drawn when asked for.
@@ -122,7 +131,7 @@ void Window::build() {
     field->setSpacing(10);
     field->addWidget(searchIcon);
     field->addWidget(input);
-    field->addWidget(regexSign, 0, Qt::AlignVCenter);
+    field->addWidget(bySign, 0, Qt::AlignVCenter);
     top->addWidget(box);
     top->addWidget(updateButton);
     top->addWidget(settingsButton);
@@ -180,11 +189,9 @@ void Window::build() {
 
     connect(input, &QLineEdit::textChanged, this, &Window::search);
     connect(input, &QLineEdit::returnPressed, this, &Window::enterTable);
-    connect(header, &QHeaderView::sectionClicked, this, [this](int column) {
-        fromTop = true;
-        angry_choose_column(engine, size_t(column));
-        showOrder();
-    });
+    connect(header, &QHeaderView::sectionClicked, this, &Window::sortBy);
+    for (int column = 0; column < ResultsModel::ColumnCount; ++column)
+        connect(new QShortcut(Qt::Key_F1 + column, this), &QShortcut::activated, this, [this, column] { sortBy(column); });
     connect(table, &QTableView::doubleClicked, this, [this](const QModelIndex &index) {
         index.column() == ResultsModel::Path ? openFolder() : openFile();
     });
@@ -209,7 +216,7 @@ void Window::build() {
     shortcut(Qt::Key_F12, &Window::openSettings);
     shortcut(Qt::CTRL | Qt::Key_Comma, &Window::openSettings);
     shortcut(Qt::Key_F5, &Window::update);
-    shortcut(Qt::Key_F8, &Window::toggleRegex);
+    shortcut(Qt::Key_F8, &Window::switchSearch);
     shortcut(Qt::Key_Escape, &QWidget::close);
     shortcut(Qt::CTRL | Qt::Key_Q, &QWidget::close);
     shortcut(Qt::CTRL | Qt::Key_O, &Window::openFolder);
@@ -233,6 +240,7 @@ void Window::build() {
         restyle();
     });
     restore();
+    showSearchBy();
     restyle();
     fitToText();
     showOrder();
@@ -341,15 +349,27 @@ void Window::refresh() {
 
 void Window::search() {
     fromTop = true;
-    angry_search(engine, toText(input->text().toUtf8()), regex);
+    angry_search(engine, toText(input->text().toUtf8()), by);
     showStatus();
 }
 
-void Window::toggleRegex() {
-    regex = !regex;
-    regexSign->setVisible(regex);
-    input->setPlaceholderText(regex ? tr("Regular expression for names") : tr("Search full paths"));
+void Window::sortBy(int column) {
+    fromTop = true;
+    angry_choose_column(engine, size_t(column));
+    showOrder();
+}
+
+void Window::switchSearch() {
+    by = (by + 1) % 3;
+    showSearchBy();
     search();
+}
+
+void Window::showSearchBy() {
+    bySign->setVisible(by == 2);
+    qobject_cast<ResultsHeader *>(table->horizontalHeader())->setPathSearched(by == 0);
+    const QString hints[] = {tr("Search full paths"), tr("Search names"), tr("Regular expression for names")};
+    input->setPlaceholderText(hints[by]);
 }
 
 void Window::update() {
@@ -376,17 +396,21 @@ void Window::showStatus() {
     }
     updateButton->setToolTip(tr("Update (F5)") + '\n' + toString(angry_index_status(engine)));
     const int ended = angry_outcome(engine);
-    if (ended) {
-        const bool problems = ended != 1;
-        if (outcome->property("problems").toBool() != problems) {
-            outcome->setProperty("problems", problems);
-            // The style sheet goes by it. Only colors may, as the size stays.
-            outcome->style()->unpolish(outcome);
-            outcome->style()->polish(outcome);
-        }
-        outcome->setText((problems ? QStringLiteral("! ") : QStringLiteral("\u2713 ")) + toString(angry_outcome_text(engine)));
+    for (auto &[label, now] : {std::pair(age, toString(angry_index_age(engine))),
+                               std::pair(offline, toString(angry_offline(engine)))}) {
+        if (label->text() != now)
+            label->setText(now);
+        // The message on problems needs the room with large text.
+        label->setVisible(!now.isEmpty() && ended != 2);
     }
-    outcome->setVisible(ended);
+    offline->setToolTip(offline->text());
+    if (age->property("lit").toBool() != (ended == 1)) {
+        age->setProperty("lit", ended == 1);
+        // The style sheet goes by it. Only colors may, as the size stays.
+        age->style()->unpolish(age);
+        age->style()->polish(age);
+    }
+    outcome->setVisible(ended == 2);
     const bool updating = angry_updating(engine);
     updateButton->setEnabled(!updating);
     const int pause = updating ? 200 : ended || !off.isEmpty() ? 500 : 2000;
@@ -521,6 +545,7 @@ void Window::remember() {
     QSettings settings(path, QSettings::IniFormat);
     settings.setValue(QStringLiteral("geometry"), saveGeometry());
     settings.setValue(QStringLiteral("order"), toString(angry_order(engine)));
+    settings.setValue(QStringLiteral("names"), angry_next_start_by(engine) == 1);
     for (int column : {ResultsModel::Name, ResultsModel::Size, ResultsModel::Date})
         settings.setValue(QStringLiteral("width%1").arg(column), table->columnWidth(column));
 }
@@ -534,6 +559,8 @@ void Window::restore() {
     const QByteArray order = settings.value(QStringLiteral("order")).toString().toUtf8();
     if (!order.isEmpty())
         angry_set_order(engine, toText(order));
+    by = settings.value(QStringLiteral("names")).toBool() ? 1 : 0;
+    angry_start_by(engine, by);
     for (int column : {ResultsModel::Name, ResultsModel::Size, ResultsModel::Date}) {
         const int width = settings.value(QStringLiteral("width%1").arg(column)).toInt();
         if (width > 0)

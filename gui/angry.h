@@ -53,7 +53,11 @@ bool angry_poll(Angry *);
 // Notices an index written by others. To be called every few seconds.
 void angry_check_index(Angry *);
 
-void angry_search(Angry *, AngryText text, bool regex);
+// By 0 full path, 1 name, 2 regex.
+void angry_search(Angry *, AngryText text, size_t by);
+// The one at the start, and the one to remember for the next.
+void angry_start_by(Angry *, size_t by);
+size_t angry_next_start_by(const Angry *);
 // 0 all, 1 folders, 2 video, 3 audio, 4 images, 5 documents.
 void angry_show_only(Angry *, size_t filter);
 void angry_update(Angry *);
@@ -85,6 +89,10 @@ bool angry_closing(const Angry *);
 void angry_open_folder(const Angry *, AngryText path);
 
 AngryText angry_status(Angry *);
+// How old the index is. Empty during an update.
+AngryText angry_index_age(Angry *);
+// Drives whose files cannot be opened, mostly empty.
+AngryText angry_offline(Angry *);
 // To be shown quietly beside the status for a moment, mostly empty.
 AngryText angry_notice(Angry *);
 AngryText angry_index_status(Angry *);

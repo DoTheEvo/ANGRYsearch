@@ -2,7 +2,8 @@ use angrysearch_core::areas::{Mode, is_due, needs_full_scan, plan};
 use angrysearch_core::index::{RawDir, RawFile};
 use angrysearch_core::mounts::{MountKind, Mounts};
 use angrysearch_core::{
-    Area, Config, Filter, Index, Kind, Order, Query, ScanOptions, SortBy, State, fold::fold, scan,
+    Access, Area, Config, Filter, Index, Kind, Order, Query, ScanOptions, SearchBy, SortBy, State,
+    fold::fold, scan,
 };
 use std::ffi::OsStr;
 use std::fs;
@@ -146,13 +147,36 @@ fn agrees_with_naive_search() {
                 .collect();
             let query: Vec<String> =
                 words.iter().map(|(neg, w)| format!("{}\"{w}\"", if *neg { "-" } else { "" })).collect();
-            let naive = |paths: &[String]| -> Vec<u32> {
-                let hit = |p: &String| words.iter().all(|(neg, w)| p.contains(&w.to_lowercase()) != *neg);
+            let naive = |paths: &[String], dirs: bool| -> Vec<u32> {
+                // On its own it is about folders, not about the path.
+                let alone = |w: &str| w.len() > 1 && w.trim_matches('/').is_empty();
+                let all_in_name = words.iter().any(|(neg, w)| !neg && alone(w));
+                let has = |p: &String, w: &str| {
+                    let word = w.to_lowercase();
+                    let (front, back) = (word.starts_with("//"), word.ends_with("//"));
+                    let bare = if front { word.trim_start_matches('/') } else { &word };
+                    let bare = if back { bare.trim_end_matches('/') } else { bare };
+                    let one = |at: bool| if at { "/" } else { "" };
+                    if w == "/" {
+                        dirs
+                    } else if bare.contains('/') {
+                        // Two slashes are about the name, unless there is more of a path.
+                        p.contains(&format!("{}{bare}{}", one(front), one(back)))
+                    } else if front || back || all_in_name {
+                        p.rsplit('/').next().unwrap().contains(bare)
+                    } else {
+                        p.contains(bare)
+                    }
+                };
+                let hit = |p: &String| {
+                    let typed = |w: &str| w.len() < 2 || !w.trim_matches('/').is_empty();
+                    words.iter().filter(|(_, w)| typed(w)).all(|(neg, w)| has(p, w) != *neg)
+                };
                 (0..).zip(paths).filter(|(_, p)| hit(p)).map(|(i, _)| i).collect()
             };
             let hits = Query::words(&query.join(" ")).unwrap().run(&ix);
-            assert_eq!(hits.dirs, naive(&dir_paths), "dirs for {query:?}");
-            assert_eq!(hits.files, naive(&file_paths), "files for {query:?}");
+            assert_eq!(hits.dirs, naive(&dir_paths, true), "dirs for {query:?}");
+            assert_eq!(hits.files, naive(&file_paths, false), "files for {query:?}");
             total_hits += hits.len();
         }
     }
@@ -711,4 +735,95 @@ fn loads_a_big_index_in_pieces() {
         assert!(Index::from_bytes(&bad).is_err(), "flipped at {at}");
     }
     assert!(Index::from_bytes(&good[..good.len() - 1]).is_err());
+}
+
+#[test]
+fn a_slash_on_its_own_is_for_folders() {
+    let ix = sample();
+    assert_eq!(find(&ix, "books /"), ["/home/x/books", "/home/x/books-old"]);
+    assert_eq!(find(&ix, "/ books -old"), ["/home/x/books"]);
+    assert_eq!(
+        find(&ix, "books -/"),
+        ["/home/x/books/-odd", "/home/x/books/dune.epub", "/home/x/books-old/Dune.pdf"]
+    );
+    assert_eq!(find(&ix, "/").len(), ix.dir_count());
+    assert_eq!(find(&ix, "-/").len(), ix.file_count());
+    assert!(find(&ix, "/ -/").is_empty());
+    // Touching a word, it is part of the path as ever.
+    assert_eq!(find(&ix, "books/"), ["/home/x/books/-odd", "/home/x/books/dune.epub"]);
+    assert_eq!(find(&ix, "/books /"), ["/home/x/books", "/home/x/books-old"]);
+    let query = Query::words("books /").unwrap();
+    assert_eq!(query.highlights(b"/home/x/books").first(), Some(&(8..13)));
+}
+
+#[test]
+fn two_slashes_are_for_the_name() {
+    let ix = sample();
+    assert_eq!(find(&ix, "//books"), ["/home/x/books", "/home/x/books-old"]);
+    assert_eq!(find(&ix, "//BOOKS //old"), ["/home/x/books-old"]);
+    assert_eq!(find(&ix, "books //dune"), ["/home/x/books/dune.epub", "/home/x/books-old/Dune.pdf"]);
+    assert_eq!(find(&ix, "//oko"), ["/home/x/Ôko.txt"]);
+    assert_eq!(find(&ix, "x -//dune -/"), {
+        let mut all = find(&ix, "x -/");
+        all.retain(|p| !p.to_lowercase().contains("dune"));
+        all
+    });
+    // Folders of that name do not take what is in them along.
+    assert_eq!(find(&ix, "books -//books -/").len(), 3);
+    // At the end, and on its own for all words.
+    assert_eq!(find(&ix, "books//"), find(&ix, "//books"));
+    assert_eq!(find(&ix, "//books//"), find(&ix, "//books"));
+    assert_eq!(find(&ix, "books old //"), ["/home/x/books-old"]);
+    assert_eq!(find(&ix, "// books -old"), ["/home/x/books"]);
+    assert_eq!(find(&ix, "books // -/").len(), 0);
+    assert_eq!(find(&ix, "home/x // dune").len(), 2);
+    assert_eq!(find(&ix, "home/x//"), find(&ix, "home/x/"));
+    // While it is being typed.
+    assert_eq!(find(&ix, "books -//"), find(&ix, "books"));
+    assert_eq!(find(&ix, "//home/x"), find(&ix, "/home/x"));
+    let query = Query::words("//x").unwrap();
+    assert_eq!(query.highlights(b"/x/box").first(), Some(&(5..6)));
+}
+
+#[test]
+fn names_can_be_searched_right_away() {
+    let ix = sample();
+    let names = |q: &str| paths(&ix, &Query::new(q, SearchBy::Name).unwrap());
+    for q in ["books", "dune", "x", "books old", "books -old", "books /", "dune -/", "home/x", ""] {
+        assert_eq!(names(q), find(&ix, &format!("{q} //")), "{q}");
+        assert_eq!(names(q), names(&format!("{q} //")), "{q}");
+    }
+    assert_eq!(names("books"), ["/home/x/books", "/home/x/books-old"]);
+}
+
+#[test]
+fn drives_come_and_go_between_updates() {
+    let area = |path: &str, state| Area {
+        path: path.into(),
+        network: false,
+        state,
+        scanned_at: 1,
+        full_at: 1,
+        fingerprint: 0,
+        stuck_pid: 0,
+    };
+    let access = |state, mount: Option<MountKind>| {
+        let all = [area("/mnt/disk", state), area("/", State::Ok)];
+        let mounts: Mounts = mount.into_iter().map(|kind| ("/mnt/disk".into(), kind)).collect();
+        // The top one is always there, even if it is just a folder.
+        assert_eq!(Access::of(&all[1], &all, Some(&mounts)), Access::Ready);
+        Access::of(&all[0], &all, Some(&mounts))
+    };
+    for state in [State::Ok, State::Missing] {
+        assert_eq!(access(state, Some(MountKind::Local)), Access::Ready);
+        assert_eq!(access(state, Some(MountKind::Asleep)), Access::Asleep);
+        assert_eq!(access(state, None), Access::Offline(State::Missing));
+    }
+    for state in [State::Stalled, State::Failed] {
+        assert_eq!(access(state, Some(MountKind::Network)), Access::Offline(state));
+        assert_eq!(access(state, None), Access::Offline(State::Missing));
+    }
+    // Not known what is mounted.
+    let one = [area("/mnt/disk", State::Missing), area("/", State::Ok)];
+    assert_eq!(Access::of(&one[0], &one, None), Access::Offline(State::Missing));
 }

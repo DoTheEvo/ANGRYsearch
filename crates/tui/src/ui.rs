@@ -2,24 +2,59 @@
 
 use crate::app::App;
 use angrysearch_core::config::config_path;
-use angrysearch_core::{Kind, SortBy, State};
+use angrysearch_core::{Access, Kind, SearchBy, SortBy};
 use angrysearch_engine::show::{self, clean};
-use angrysearch_engine::{Outcome, Row};
+use angrysearch_engine::{HAD_PROBLEMS, Outcome, Row};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use std::ops::Range;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-/// If Enter goes to where the selected entry is.
-const HELP_GO: &str =
-    "Enter go there  Ctrl+R open  Ctrl+O file manager  F1-F4 sort  F5 update  F12 status  Esc quit";
-const HELP: &str =
-    "Enter open  Ctrl+O folder  Ctrl+Y copy path  F1-F4 sort  F5 update  F8 regex  F12 status  Esc quit";
+/// The keys worth telling, without those that do the same as Enter or nothing.
+pub fn help(app: &App) -> String {
+    let own_manager = !app.session.config.terminal.file_manager.trim().is_empty();
+    let first: &[&str] = match (app.enter_goes(), app.can_open) {
+        (true, true) if own_manager => &["Enter go there", "Ctrl+R open"],
+        (true, true) => &["Enter go there", "Ctrl+R open", "Ctrl+O file manager"],
+        (false, true) => &["Enter open", "Ctrl+O folder", "Ctrl+Y copy path"],
+        // Without the setup it tells what is needed.
+        (_, false) => &["Enter go there"],
+    };
+    [first, &["F1-F4 sort", "F5 update", "F8 name/regex", "F12 status"]].concat().join("  ")
+}
 
 pub fn draw(f: &mut Frame, app: &mut App) {
+    draw_page(f, app);
+    if app.bare_console {
+        for cell in &mut f.buffer_mut().content {
+            if let Some(sign) = console_sign(cell.symbol()) {
+                cell.set_symbol(sign);
+            }
+            // Its blue is hardly readable on black, and bold does not help: a
+            // color set after it takes it back.
+            cell.fg = match cell.fg {
+                Color::Blue => Color::LightBlue,
+                Color::Red => Color::LightRed,
+                other => other,
+            };
+        }
+    }
+}
+
+/// For signs that the usual font of the Linux console does not have.
+fn console_sign(symbol: &str) -> Option<&'static str> {
+    match symbol.chars().next()? {
+        '…' => Some("~"),
+        // Control characters in names, see `clean`.
+        '↵' | '\u{2400}'..='\u{2421}' => Some("?"),
+        _ => None,
+    }
+}
+
+fn draw_page(f: &mut Frame, app: &mut App) {
     if app.status.is_some() {
         return draw_status_page(f, app);
     }
@@ -50,6 +85,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         .areas(area)
     };
     let head = Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+    let lit = Style::new().fg(Color::Red).add_modifier(Modifier::REVERSED);
     let cells = columns(header);
     app.columns = cells;
     let order = app.session.order;
@@ -59,13 +95,18 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             true => " ▲",
             false => "",
         };
-        let line = Line::styled(format!("{title}{arrow}"), head);
+        // The one that is searched is a block in the color of the matches. Not
+        // underlined, as the Linux console does that with a color of its own.
+        let searched = i == if app.by == SearchBy::Path { 1 } else { 0 };
+        let style = if searched { lit } else { head };
+        let line = Line::from(vec![Span::styled(title, style), Span::styled(arrow, head)]);
         f.render_widget(if title == "Size" { line.right_aligned() } else { line }, area);
     }
 
     for y in 0..rows.height {
         let row = app.top + usize::from(y);
-        let Some(Row { kind, path: full, offline, gone, locked, size, date }) = app.session.row(row) else {
+        let Some(Row { kind, path: full, offline, gone, locked, size, date, .. }) = app.session.row(row)
+        else {
             break;
         };
         let offline = offline || locked;
@@ -126,11 +167,15 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 }
 
 fn draw_input(f: &mut Frame, app: &App, area: Rect) {
-    let prompt = if app.regex {
-        Span::styled(" REGEX ", Style::new().fg(Color::Black).bg(Color::Yellow))
-    } else {
-        Span::styled(">", Style::new().add_modifier(Modifier::BOLD))
-    };
+    let mut area = area;
+    let label = Span::styled(" REGEX ", Style::new().fg(Color::Black).bg(Color::Yellow));
+    let label_w = label.width() as u16;
+    // At the right edge, so that the text stays in place.
+    if app.by == SearchBy::Regex && area.width > 2 * label_w {
+        area.width -= label_w + 1;
+        f.render_widget(label, Rect { x: area.right() + 1, width: label_w, ..area });
+    }
+    let prompt = Span::styled(">", Style::new().add_modifier(Modifier::BOLD));
     let prompt_w = prompt.width() as u16 + 1;
     f.render_widget(prompt, area);
     let text =
@@ -198,7 +243,9 @@ fn draw_status_page(f: &mut Frame, app: &mut App) {
         }
     }
     if !session.timer_problem.is_empty() {
-        lines.push(Line::styled(format!("  {}", clean(session.timer_problem.as_bytes())), bad));
+        let width = usize::from(page.width).saturating_sub(2);
+        let parts = wrapped(&clean(session.timer_problem.as_bytes()), width);
+        lines.extend(parts.into_iter().map(|part| Line::styled(format!("  {part}"), bad)));
     }
 
     lines.push(Line::default());
@@ -233,6 +280,11 @@ fn draw_status_page(f: &mut Frame, app: &mut App) {
         ("Close on open", close),
     ] {
         lines.push(line(name, value, style));
+        if name == "Network drives" && !status.left_out.is_empty() {
+            let paths: Vec<_> =
+                status.left_out.iter().map(|p| clean(p.as_os_str().as_encoded_bytes())).collect();
+            lines.push(line("  left out", paths.join(", "), nothing));
+        }
     }
 
     lines.push(Line::default());
@@ -258,13 +310,23 @@ fn draw_status_page(f: &mut Frame, app: &mut App) {
     if let Some(index) = &status.index {
         let (folders, files) = (show::thousands(index.dir_count()), show::thousands(index.file_count()));
         lines.push(line("Contents", format!("{folders} folders, {files} files"), number));
+    }
+    if let Some((at, problems)) = session.problems() {
+        lines.push(line("Last problems", show::age(*at), plain.fg(Color::Yellow)));
+        for problem in problems.lines() {
+            let parts = wrapped(&clean(problem.as_bytes()), usize::from(page.width).saturating_sub(4));
+            lines.extend(parts.into_iter().map(|part| Line::raw(format!("    {part}"))));
+        }
+    }
+    if let Some(index) = &status.index {
         lines.extend([Line::default(), title("Drives")]);
         for (area, (_, files)) in index.areas().iter().zip(&status.counts) {
             let kind = if area.network { "network" } else { "local" };
-            let style = if area.state == State::Ok { good } else { bad };
+            let access = app.session.access(area, index);
+            let style = if matches!(access, Access::Offline(_)) { bad } else { good };
             let path = clean(area.path.as_os_str().as_encoded_bytes());
             lines.push(Line::from(vec![
-                Span::styled(format!("  {:<16}", area.state.text()), style),
+                Span::styled(format!("  {:<16}", access.text()), style),
                 Span::styled(
                     format!("{kind:<9}"),
                     if area.network { plain.fg(Color::Magenta) } else { plain },
@@ -306,29 +368,63 @@ fn draw_status_page(f: &mut Frame, app: &mut App) {
 
 fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     let mut left = Line::default();
-    if let Some(outcome) = app.session.outcome() {
-        let (sign, color) = match outcome {
-            Outcome::Done => ("✓", Color::Green),
-            Outcome::Problems => ("!", Color::Red),
-        };
-        let style = Style::new().fg(Color::Black).bg(color).add_modifier(Modifier::BOLD);
-        left.push_span(Span::styled(format!(" {sign} {} ", outcome.text()), style));
+    let block = Style::new().fg(Color::Black).add_modifier(Modifier::BOLD);
+    let outcome = app.session.outcome();
+    if outcome == Some(Outcome::Problems) {
+        left.push_span(Span::styled(format!(" ! {HAD_PROBLEMS} "), block.bg(Color::Red)));
         left.push_span("  ");
     }
     left.push_span(app.session.status());
-    if let Some(notice) = app.session.notice() {
-        left.push_span("  |  ");
+
+    // The age of the index at the right edge, before it what matters less.
+    let age = app.session.index_age();
+    let quiet = Style::new().fg(Color::DarkGray);
+    let mut right = Vec::new();
+    if !age.is_empty() {
+        let style = if outcome == Some(Outcome::Done) { block.bg(Color::Green) } else { Style::new() };
+        right.push(Span::styled(format!(" {age} "), style));
+    }
+    let used = left.width() + 2;
+    let fits = |parts: &[Span], more: usize| {
+        used + parts.iter().map(Span::width).sum::<usize>() + more <= usize::from(area.width)
+    };
+    let others = [
+        Span::raw(app.session.offline()),
         // Like files on drives that are not there.
-        let style = Style::new().fg(Color::DarkGray);
-        left.push_span(Span::styled(notice, style));
+        Span::styled(app.session.notice().unwrap_or_default(), quiet),
+    ];
+    for part in others {
+        if part.width() > 0 && fits(&right, part.width() + 4) {
+            right.splice(0..0, [part, Span::raw("  | ")]);
+        }
     }
-    let room = usize::from(area.width).saturating_sub(left.width() + 2);
     f.render_widget(left, area);
-    let help = if app.enter_goes() { HELP_GO } else { HELP };
-    if help.width() <= room {
-        let dim = Style::new().add_modifier(Modifier::DIM);
-        f.render_widget(Line::styled(help, dim).right_aligned(), area);
+    if !fits(&right, 0) {
+        return;
     }
+    let help = help(app);
+    if fits(&right, help.width() + 3) {
+        right.splice(0..0, [Span::styled(help, Style::new().add_modifier(Modifier::DIM)), Span::raw("   ")]);
+    }
+    f.render_widget(Line::from(right).right_aligned(), area);
+}
+
+/// In lines of this width, broken at spaces where possible.
+fn wrapped(text: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in text.split_inclusive(' ') {
+        if lines.last().unwrap().width() + word.trim_end().width() > width {
+            lines.push(String::new());
+        }
+        for c in word.chars() {
+            if c != ' ' && lines.last().unwrap().width() + c.width().unwrap_or(0) > width.max(2) {
+                lines.push(String::new());
+            }
+            lines.last_mut().unwrap().push(c);
+        }
+    }
+    lines.retain(|l| !l.is_empty());
+    lines
 }
 
 /// Where to start so that the end of `path`, its telling part, fits after a `…`.

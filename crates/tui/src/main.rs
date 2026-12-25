@@ -6,7 +6,7 @@ mod tests;
 mod ui;
 
 use angrysearch_core::index::Kind;
-use angrysearch_core::{config, timer};
+use angrysearch_core::{SearchBy, config, timer};
 use angrysearch_engine::{Event, Session};
 use app::{Action, App};
 use caller::Caller;
@@ -30,6 +30,8 @@ use std::time::Duration;
 
 /// In the state folder.
 const SORT_FILE: &str = "tui-sort";
+/// There while names are searched instead of paths.
+const NAMES_FILE: &str = "tui-names";
 
 enum Msg {
     Quit,
@@ -96,6 +98,9 @@ fn start(caller: Option<&Caller>) -> Res<()> {
     if let Ok(text) = std::fs::read_to_string(config::state_path(SORT_FILE)?) {
         session.order = text.parse().unwrap_or_default();
     }
+    if config::state_path(NAMES_FILE)?.exists() {
+        session.start_by(SearchBy::Name);
+    }
 
     let mut terminal = ratatui::try_init()?;
     // Lets terminals that support it report Shift+Enter.
@@ -110,6 +115,8 @@ fn start(caller: Option<&Caller>) -> Res<()> {
         let mut app = App::new(session);
         app.in_yazi = matches!(caller, Some(Caller::Yazi));
         app.can_cd = matches!(caller, Some(Caller::Shell(_)));
+        app.can_open = other::is_installed("xdg-open");
+        app.bare_console = std::env::var_os("TERM").is_some_and(|term| term == "linux");
         run(app, tx, rx, &mut terminal, enhanced)
     })();
     restore_input(enhanced);
@@ -244,11 +251,32 @@ fn edit(app: &mut App, terminal: &mut ratatui::DefaultTerminal, enhanced: bool) 
     Ok(())
 }
 
+fn remember_names(on: bool) -> std::io::Result<()> {
+    let file = config::state_path(NAMES_FILE)?;
+    if on {
+        file.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+        return std::fs::write(&file, "");
+    }
+    match std::fs::remove_file(&file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 fn act(app: &mut App, action: Action) -> Res<()> {
     let session = &mut app.session;
     match action {
         Action::None | Action::Quit | Action::GoTo(..) | Action::Edit | Action::Browse(_) => {}
-        Action::Search => session.search(&app.input, app.regex),
+        Action::Search => {
+            let before = session.next_start_by();
+            session.search(&app.input, app.by);
+            let by = session.next_start_by();
+            if by != before
+                && let Err(e) = remember_names(by == SearchBy::Name)
+            {
+                session.note = format!("could not remember the kind of search: {e}");
+            }
+        }
         Action::Sort(by) => {
             session.sort(session.order.choose(by));
             let file = config::state_path(SORT_FILE)?;

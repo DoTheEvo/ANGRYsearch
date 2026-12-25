@@ -144,6 +144,8 @@ QVariant ResultsModel::data(const QModelIndex &index, int role) const {
 }
 
 QVariant ResultsModel::headerData(int section, Qt::Orientation orientation, int role) const {
+    if (orientation == Qt::Horizontal && role == Qt::ToolTipRole)
+        return tr("Sort (F%1)").arg(section + 1);
     if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
         return {};
     const QString titles[] = {tr("Name"), tr("Path"), tr("Size"), tr("Modified")};
@@ -185,6 +187,15 @@ ResultsHeader::ResultsHeader(QWidget *parent) : QHeaderView(Qt::Horizontal, pare
     setSortIndicatorShown(true);
 }
 
+void ResultsHeader::setPathSearched(bool on) {
+    pathSearched = on;
+    viewport()->update();
+}
+
+bool ResultsHeader::searched(int section) const {
+    return section == (pathSearched ? ResultsModel::Path : ResultsModel::Name);
+}
+
 QSize ResultsHeader::sectionSizeFromContents(int section) const {
     return {QHeaderView::sectionSizeFromContents(section).width(), fontMetrics().height() + 14};
 }
@@ -203,18 +214,33 @@ void ResultsHeader::paintSection(QPainter *painter, const QRect &rect, int secti
     painter->fillRect(rect, look.base);
     painter->fillRect(QRect(rect.left(), rect.bottom(), rect.width(), 1), look.line);
     painter->setFont(font());
-    painter->setPen(sorted ? look.text : look.muted);
+    const bool lit = searched(section);
+    painter->setPen(lit ? look.onAccent : sorted ? look.text : look.muted);
     const QString title = model()->headerData(section, Qt::Horizontal).toString();
     const QFontMetrics metrics(font());
     const int wide = metrics.horizontalAdvance(title), arrow = metrics.ascent() / 2, gap = arrow;
     QRect text = rect.adjusted(ResultsTable::padding, 0, -ResultsTable::padding, 0);
     if (section == ResultsModel::Size)
         text.setLeft(std::max(text.left(), text.right() + 1 - wide - (sorted ? gap + arrow : 0)));
+    // The searched one is a pill, around the text so that it stays in line with
+    // the rows.
+    const int around = lit ? ResultsTable::padding * 2 / 3 : 0;
+    painter->setRenderHint(QPainter::Antialiasing);
+    if (lit) {
+        const int high = metrics.height() + 4;
+        const int width = std::min(wide + 2 * around, rect.width() - 2);
+        const QRect pill(text.left() - around, rect.center().y() - high / 2, width, high);
+        const int round = look.style == Look::Soft ? high / 2 : std::min(look.radius, 4);
+        painter->save();
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(look.accent);
+        painter->drawRoundedRect(pill, round, round);
+        painter->restore();
+    }
     painter->drawText(text, Qt::AlignLeft | Qt::AlignVCenter, title);
-    const int left = text.left() + wide + gap;
+    const int left = text.left() + wide + around + gap;
     if (sorted && left + arrow <= rect.right()) {
-        painter->setRenderHint(QPainter::Antialiasing);
-        painter->setPen(QPen(look.accent, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter->setPen(QPen(look.text, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         // Down from the biggest, the newest, or Z.
         const qreal way = sortIndicatorOrder() == Qt::DescendingOrder ? 1 : -1;
         const QPointF middle(left + arrow / 2.0, rect.center().y() + 0.5);

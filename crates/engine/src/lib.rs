@@ -4,9 +4,10 @@
 pub mod show;
 mod work;
 
+use angrysearch_core::areas;
 use angrysearch_core::config::Opening;
-use angrysearch_core::mounts::{self, MountKind};
-use angrysearch_core::{Area, Config, Filter, Hits, Index, Kind, Order, Query, config};
+use angrysearch_core::mounts::{self, MountKind, Mounts};
+use angrysearch_core::{Access, Area, Config, Filter, Hits, Index, Kind, Order, Query, SearchBy, config};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io;
@@ -70,6 +71,8 @@ pub struct Timer {
     pub failed: bool,
     /// How long the last update took, whoever started it.
     pub took: Option<Duration>,
+    /// What last went wrong, and when.
+    pub problems: Option<(i64, String)>,
 }
 
 pub struct Found {
@@ -86,6 +89,8 @@ pub struct Row {
     pub path: Vec<u8>,
     /// On a drive that is not there or does not answer.
     pub offline: bool,
+    /// On a drive that would have to wake up to look at it.
+    asleep: bool,
     pub gone: bool,
     /// In an encrypted folder that is locked.
     pub locked: bool,
@@ -101,14 +106,7 @@ pub enum Outcome {
     Problems = 2,
 }
 
-impl Outcome {
-    pub fn text(self) -> &'static str {
-        match self {
-            Outcome::Done => "Indexing done",
-            Outcome::Problems => "Indexing had problems",
-        }
-    }
-}
+pub const HAD_PROBLEMS: &str = "Indexing had problems, F12 for more";
 
 struct Ended {
     outcome: Outcome,
@@ -124,6 +122,8 @@ pub struct Session {
     searcher: Sender<SearchJob>,
     stater: Sender<Vec<Vec<u8>>>,
     asked: Vec<Vec<u8>>,
+    /// What was mounted at the last search. `None` if that is not known.
+    pub mounts: Option<Mounts>,
     progress: Arc<Mutex<work::Progress>>,
     /// The index file last loaded, and whether one is being loaded.
     stamp: Option<Stamp>,
@@ -135,6 +135,12 @@ pub struct Session {
     pub timer_problem: String,
     /// When it was found at the start that hourly updates are off.
     pub notice: Option<Instant>,
+    /// When the first index was made, if it is without some network drives.
+    pub left_out: Option<Instant>,
+    /// Nothing was indexed before.
+    first: bool,
+    /// What went wrong with the last update asked for here, and when.
+    problems: Option<(i64, String)>,
     /// The front end should quit.
     pub closing: bool,
     /// The settings changed during an update, so another one has to follow.
@@ -145,7 +151,9 @@ pub struct Session {
     /// Shown in place of the number of results.
     pub note: String,
     text: String,
-    regex: bool,
+    by: SearchBy,
+    /// The last one typed in, regex aside.
+    typed_by: SearchBy,
     filter: Filter,
     pub order: Order,
     /// Id of the newest search; answers to older ones are dropped.
@@ -161,6 +169,13 @@ pub fn network_drives() -> Vec<PathBuf> {
     drives
 }
 
+/// Those of them that are not indexed, though nobody excluded them.
+pub fn left_out(config: &Config) -> Vec<PathBuf> {
+    let mounts = mounts::read(Path::new(mounts::MOUNTINFO)).unwrap_or_default();
+    let root = config.root.canonicalize().unwrap_or_else(|_| config.root.clone());
+    areas::left_out(config, &root, &mounts)
+}
+
 impl Session {
     pub fn new(config: Config, index_file: PathBuf, out: Out) -> Session {
         Session {
@@ -171,6 +186,7 @@ impl Session {
             stater: work::stater(out.clone()),
             out,
             asked: Vec::new(),
+            mounts: None,
             progress: Arc::default(),
             stamp: None,
             loading: false,
@@ -179,6 +195,9 @@ impl Session {
             timer: None,
             timer_problem: String::new(),
             notice: None,
+            left_out: None,
+            first: false,
+            problems: None,
             closing: false,
             again: false,
             index: None,
@@ -186,7 +205,8 @@ impl Session {
             meta: HashMap::new(),
             note: String::new(),
             text: String::new(),
-            regex: false,
+            by: SearchBy::Path,
+            typed_by: SearchBy::Path,
             filter: Filter::All,
             order: Order::default(),
             search_id: 0,
@@ -229,7 +249,10 @@ impl Session {
                         self.search_again();
                     }
                     // The first start, or a file that is damaged or outdated.
-                    None => self.update(),
+                    None => {
+                        self.first = true;
+                        self.update();
+                    }
                 }
             }
             Event::Updated(problem) => {
@@ -241,7 +264,12 @@ impl Session {
                 } else {
                     let outcome = if problem.is_empty() { Outcome::Done } else { Outcome::Problems };
                     self.ended = Some(Ended { outcome, at: Instant::now() });
+                    self.check_index();
+                    if std::mem::take(&mut self.first) && !left_out(&self.config).is_empty() {
+                        self.left_out = Some(Instant::now());
+                    }
                     if !problem.is_empty() {
+                        self.problems = Some((show::now(), problem.replace("; ", "\n")));
                         self.note = problem;
                     }
                 }
@@ -262,6 +290,11 @@ impl Session {
         false
     }
 
+    /// Whether the files of a drive can be opened, as of the last search.
+    pub fn access(&self, area: &Area, index: &Index) -> Access {
+        Access::of(area, index.areas(), self.mounts.as_ref())
+    }
+
     /// To be called every now and then: notices an index written by others.
     pub fn check_index(&mut self) {
         if !self.loading {
@@ -277,10 +310,23 @@ impl Session {
         work::load(self.index_file.clone(), self.out.clone());
     }
 
-    pub fn search(&mut self, text: &str, regex: bool) {
-        (self.text, self.regex) = (text.to_string(), regex);
+    pub fn search(&mut self, text: &str, by: SearchBy) {
+        if by != SearchBy::Regex && text != self.text {
+            self.typed_by = by;
+        }
+        (self.text, self.by) = (text.to_string(), by);
         self.note.clear();
         self.search_again();
+    }
+
+    pub fn start_by(&mut self, by: SearchBy) {
+        (self.by, self.typed_by) = (by, by);
+    }
+
+    /// What to start with the next time. Never regex, and neither what was only
+    /// passed on the way to it.
+    pub fn next_start_by(&self) -> SearchBy {
+        if self.by == SearchBy::Regex { self.typed_by } else { self.by }
     }
 
     /// Not remembered, as files missing after the next start would be puzzling.
@@ -297,11 +343,13 @@ impl Session {
     fn search_again(&mut self) {
         let Some(index) = &self.index else { return };
         self.search_id += 1;
+        // Reads a list of the kernel only, never a drive.
+        self.mounts = mounts::read(Path::new(mounts::MOUNTINFO)).ok();
         let _ = self.searcher.send(SearchJob {
             id: self.search_id,
             index: index.clone(),
             text: self.text.clone(),
-            regex: self.regex,
+            by: self.by,
             filter: self.filter,
             order: self.order,
         });
@@ -343,6 +391,9 @@ impl Session {
         let mut text = show::timer(timer);
         if !self.timer_problem.is_empty() {
             text.push_str(&format!("\n{}", self.timer_problem));
+        }
+        if let Some((at, problems)) = self.problems() {
+            text.push_str(&format!("\nLast problems, {}:\n{problems}", show::age(*at)));
         }
         text
     }
@@ -407,7 +458,7 @@ impl Session {
         let Found { hits, index, .. } = self.found.as_ref()?;
         let (kind, id) = hits.get(row)?;
         let path = index.path(kind, id);
-        let offline = index.area_of(kind, id).is_some_and(Area::is_offline);
+        let access = index.area_of(kind, id).map(|a| self.access(a, index));
         let live = self.meta.get(&path);
         let (size, date) = match live {
             Some(Live::There(m)) => (m.size, Some(m.date)),
@@ -415,7 +466,8 @@ impl Session {
         };
         Some(Row {
             kind,
-            offline,
+            offline: matches!(access, Some(Access::Offline(_))),
+            asleep: access == Some(Access::Asleep),
             gone: live == Some(&Live::Gone),
             locked: live == Some(&Live::Locked),
             size,
@@ -450,7 +502,7 @@ impl Session {
         let missing: Vec<Vec<u8>> = rows
             .map_while(|row| self.row(row))
             // Asking a dead server would block the thread that asks.
-            .filter(|row| !row.offline && !self.meta.contains_key(&row.path))
+            .filter(|row| !row.offline && !row.asleep && !self.meta.contains_key(&row.path))
             .map(|row| row.path)
             .collect();
         // While answers trickle in, the rest has already been asked for.
@@ -482,39 +534,47 @@ impl Session {
         work::open_folder(path, file_manager, close_on_open, self.out.clone());
     }
 
-    /// To be shown prominently for a moment after an update.
+    /// To be shown for a moment after an update: the age of the index stands out,
+    /// or there is a message on problems.
     pub fn outcome(&self) -> Option<Outcome> {
-        let recent = |e: &&Ended| e.at.elapsed() < Duration::from_secs(5);
+        let recent = |e: &&Ended| match e.outcome {
+            // Not with the age of the one before.
+            Outcome::Done => !self.loading && e.at.elapsed() < Duration::from_secs(3),
+            Outcome::Problems => e.at.elapsed() < Duration::from_secs(5),
+        };
         self.ended.as_ref().filter(recent).map(|e| e.outcome)
+    }
+
+    /// The last thing that went wrong with an update, and when.
+    pub fn problems(&self) -> Option<&(i64, String)> {
+        self.problems.as_ref().or_else(|| self.timer.as_ref()?.problems.as_ref())
     }
 
     /// To be shown quietly behind the status, only for a moment at the start.
     pub fn notice(&self) -> Option<&'static str> {
+        if self.left_out.is_some_and(|at| at.elapsed() < Duration::from_secs(10)) {
+            return Some("network drives are left out, F12 to add");
+        }
         let recent = self.notice.is_some_and(|at| at.elapsed() < Duration::from_secs(3));
         let off = self.timer.as_ref().is_some_and(|t| !t.on);
         (recent && off).then_some("hourly updates are off, F12 to turn on")
     }
 
-    /// One line on the results and the index.
+    /// The number of results, or a message. How far an update is, too.
     pub fn status(&self) -> String {
         let results = if !self.note.is_empty() {
             show::clean(self.note.as_bytes())
-        } else if let Some(found) = &self.found {
-            format!("{} found", show::thousands(found.hits.len()))
         } else {
-            String::new()
+            self.found.as_ref().map(|f| show::thousands(f.hits.len())).unwrap_or_default()
         };
-        let index = if self.updating {
-            let now = self.progress.lock().unwrap().clone();
-            // The number first, so that it does not jump about.
-            let text =
-                format!("indexing: {}  {}", show::thousands(now.found), show::clean(now.place.as_bytes()));
-            text.trim_end().to_string()
-        } else {
-            self.index_age()
-        };
-        let parts: Vec<String> = [results, index].into_iter().filter(|p| !p.is_empty()).collect();
-        parts.join("  |  ")
+        if !self.updating {
+            return results;
+        }
+        let now = self.progress.lock().unwrap().clone();
+        // The number first, so that it does not jump about.
+        let text = format!("indexing: {}  {}", show::thousands(now.found), show::clean(now.place.as_bytes()));
+        let gap = if results.is_empty() { "" } else { "  |  " };
+        format!("{results}{gap}{}", text.trim_end())
     }
 
     /// The index file and its size.
@@ -522,23 +582,32 @@ impl Session {
         (&self.index_file, std::fs::metadata(&self.index_file).ok().map(|m| m.len()))
     }
 
-    /// The age of the index and the number of entries.
+    /// The number of entries, the age of the index, and drives that are offline.
     pub fn index_status(&self) -> String {
         let Some(index) = &self.index else { return String::new() };
-        format!("{} {}", show::thousands(index.dir_count() + index.file_count()), self.index_age())
-    }
-
-    /// How old the index is, and what is missing from it.
-    fn index_age(&self) -> String {
-        let Some(index) = &self.index else { return String::new() };
-        // The root decides, because network drives are updated less often.
-        let at = index.areas().iter().find(|a| !a.network).map_or(0, |a| a.scanned_at);
-        let mut text = format!("indexed {}", show::age(at));
-        let offline = index.areas().iter().filter(|a| a.is_offline());
-        let offline: Vec<String> = offline.map(|a| show::clean(a.path.as_os_str().as_bytes())).collect();
+        let count = show::thousands(index.dir_count() + index.file_count());
+        let mut text = format!("{count} {}", self.index_age());
+        let offline = self.offline();
         if !offline.is_empty() {
-            text.push_str(&format!("  |  offline: {}", offline.join(" ")));
+            text.push_str(&format!("  |  {offline}"));
         }
         text
+    }
+
+    /// How old the index is, except while it is being updated.
+    pub fn index_age(&self) -> String {
+        let Some(index) = self.index.as_ref().filter(|_| !self.updating) else { return String::new() };
+        // The root decides, because network drives are updated less often.
+        let at = index.areas().iter().find(|a| !a.network).map_or(0, |a| a.scanned_at);
+        format!("indexed {}", show::age(at))
+    }
+
+    /// The drives whose files cannot be opened.
+    pub fn offline(&self) -> String {
+        let Some(index) = &self.index else { return String::new() };
+        let is_offline = |a: &&Area| matches!(self.access(a, index), Access::Offline(_));
+        let offline = index.areas().iter().filter(is_offline);
+        let offline: Vec<String> = offline.map(|a| show::clean(a.path.as_os_str().as_bytes())).collect();
+        if offline.is_empty() { String::new() } else { format!("offline: {}", offline.join(" ")) }
     }
 }

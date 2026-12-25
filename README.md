@@ -29,7 +29,12 @@ First start indexes the disk, later ones load the saved index. `F5` updates it,
 * words match anywhere in the full path, in any order
 * case and accents are ignored
 * `-word` excludes, `"two words"` keeps the space, `x/books/d` works across folders
-* regex mode (`F8`) matches names only
+* `/` on its own shows only folders, `-/` only files: `books /`
+* `//word` or `word//` has to be in the name itself, not just in the path: `books //dune`
+* `//` on its own does that for all words: `dune epub //`. Those with a slash in them,
+  like `x/books`, stay about the path
+* `F8` switches: full path, names only, regex for names. Names only is remembered.
+  The title of the searched column, Path or Name, is in color
 * filter buttons go by file extension. `.ts` is not video, most are TypeScript
 * click a column to sort, again to reverse, the order is remembered. Folders come
   first, except by size, where files do
@@ -39,7 +44,8 @@ First start indexes the disk, later ones load the saved index. `F5` updates it,
 | Key | Does |
 |---|---|
 | typing | search |
-| `Up` `Down` `PgUp` `PgDn` `Home` `End` | move in results |
+| `Up` `Down` `PgUp` `PgDn` `Ctrl+Home` `Ctrl+End` | move in results |
+| `Left` `Right` `Home` `End`, `Ctrl+Left` `Ctrl+Right` by word | move in search text |
 | `Enter` | go to the folder, see below |
 | `Ctrl+R`, double-click name | open |
 | `Ctrl+O`, `Alt+Enter`, double-click path | show in file manager |
@@ -47,7 +53,7 @@ First start indexes the disk, later ones load the saved index. `F5` updates it,
 | `Ctrl+W` `Ctrl+U` `Ctrl+A` `Ctrl+E` | edit search text |
 | `F1` to `F4`, click a column | sort by name, path, size, date |
 | `F5` | update index |
-| `F8` | regex mode |
+| `F8` | search full path, name, regex |
 | `F12` | status: hourly updates, config file, index, drives |
 | `Esc` `Ctrl+Q` `Ctrl+C` | quit |
 
@@ -62,7 +68,7 @@ Goes to the selected folder, or the one the file is in:
 * `file_manager` set under `[terminal]`: in that file manager. Terminal ones, like
   yazi, take over until you quit them
 * with the setup below: quits, and your shell is in that folder, like after `cd`
-* otherwise it just opens what is selected
+* otherwise it just opens what is selected, which needs `xdg-open`
 
 For the `cd`, there is a one-time setup. A program cannot change the folder of the
 shell it was started from, only the shell itself can. So a small shell function, also
@@ -96,8 +102,9 @@ Search with `F3`, in `~/.config/yazi/keymap.toml`:
 | `Ctrl+1` to `Ctrl+6` | all, folders, video, audio, images, documents |
 | `Alt+Left` `Alt+Right` | previous, next of these |
 | `F6` `Ctrl+L` `Alt+D` | go to search box |
+| `F1` to `F4`, click a column | sort by name, path, size, date |
 | `F5` | update index |
-| `F8` | regex mode |
+| `F8` | search full path, name, regex |
 | `F12` `Ctrl+,` | settings |
 | `Esc` `Ctrl+Q` | quit |
 
@@ -169,17 +176,20 @@ What gets updated:
 
 What stays in the index:
 
-* unmounted or dead drives: files stay, marked offline. Below `/media` and
-  `/run/media` they are dropped
+* unmounted or dead drives: files stay, in gray. Below `/media` and `/run/media` they
+  are dropped
 * locked fscrypt folders: skipped, known files stay, in gray. Their names are in the
   index in plain text, use `exclude` to prevent that
+* gray clears up with the next search once the drive is mounted or the folder unlocked
 * unreadable folders, like on a damaged disk: known files stay, `F5` reports how many
+
+The last problems of an update are under `F12`, with their age.
 
 To forget all that, rebuild the index: `F12`, then `R` in the terminal or
 `Rebuild index` on the desktop, or `angrysearch-update --rebuild`. Whatever is
 unlocked at that moment gets indexed again.
 
-    angrysearch-update --status                 # drives and file counts
+    angrysearch-update --status                 # drives, file counts, last problems
     angrysearch-update --forget /mnt/oldnas     # drop one drive
 
 ## Servers

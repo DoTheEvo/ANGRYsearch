@@ -3,7 +3,7 @@
 
 use crate::{Event, Found, Live, Meta, Out, Timer};
 use angrysearch_core::timer;
-use angrysearch_core::{Filter, Index, Order, Query, fscrypt};
+use angrysearch_core::{Filter, Index, Order, Query, SearchBy, fscrypt};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read};
@@ -20,7 +20,7 @@ pub struct SearchJob {
     pub id: u64,
     pub index: Arc<Index>,
     pub text: String,
-    pub regex: bool,
+    pub by: SearchBy,
     pub filter: Filter,
     pub order: Order,
 }
@@ -35,7 +35,7 @@ pub fn searcher(out: Out) -> Sender<SearchJob> {
     let (tx, rx) = channel::<SearchJob>();
     std::thread::spawn(move || {
         while let Some(job) = newest(&rx) {
-            let query = if job.regex { Query::regex(&job.text) } else { Query::words(&job.text) };
+            let query = Query::new(&job.text, job.by);
             let index = job.index.clone();
             let msg = match query {
                 Ok(query) => {
@@ -174,6 +174,7 @@ fn read_timer() -> Timer {
         installed: state.installed || timer::is_installed(),
         always: state.on && timer::lingers(),
         took: timer::last_duration(),
+        problems: timer::last_problems(),
         ..state
     }
 }
@@ -199,6 +200,7 @@ fn parse_timer(answer: &str) -> Timer {
         next: time(&timer, "NextElapseUSecRealtime"),
         always: false,
         took: None,
+        problems: None,
     }
 }
 
@@ -254,6 +256,8 @@ fn run_opener(command: &str, path: &Path, tell: bool, out: &Out) {
     let note = match spawn(program, &args).and_then(|child| wait(child, tell, out)) {
         Ok(true) => return,
         Ok(false) => format!("{program} could not open {}", path.display()),
+        // Its own words sound as if the file was missing.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => format!("{program} is not installed"),
         Err(e) => format!("{program}: {e}"),
     };
     out(Event::Note(note));

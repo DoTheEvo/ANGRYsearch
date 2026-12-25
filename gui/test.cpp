@@ -138,7 +138,14 @@ case "$1" in show-user) [ ! -e lingers ] || echo Linger=yes;; enable-linger) tou
         const QModelIndex date = w.model->index(0, ResultsModel::Date);
         QVERIFY2(date.data().toString().startsWith("Today "), qPrintable(date.data().toString()));
         QVERIFY(date.data(Qt::ToolTipRole).toString().startsWith(QDate::currentDate().toString(Qt::ISODate)));
-        QVERIFY2(w.status->text().startsWith("3 found  |  indexed"), qPrintable(w.status->text()));
+        QCOMPARE(w.status->text(), QString("3"));
+        QCOMPARE(w.age->text(), QString("indexed just now"));
+        w.input->setText("films mkv //");
+        QTRY_COMPARE(w.status->text(), QString("0"));
+        w.input->setText("films /");
+        QTRY_COMPARE(w.status->text(), QString("1"));
+        w.input->setText("FILMS mkv");
+        QTRY_COMPARE(names(w), QStringList({"big.mkv", "mid.mkv", "small.mkv"}));
 
         w.input->setText("films");
         QTRY_COMPARE(names(w).value(0), QString("films"));
@@ -167,15 +174,16 @@ case "$1" in show-user) [ ! -e lingers ] || echo Linger=yes;; enable-linger) tou
             w.show();
             QTRY_VERIFY(told(w));
             QCOMPARE(w.notice->text(), QString("hourly updates are off, F12 to turn on"));
-            QTRY_VERIFY2(w.status->text().contains(" found  |  indexed "), qPrintable(w.status->text()));
+            QTRY_VERIFY(w.age->isVisible() && !w.status->text().isEmpty());
             const QString shot = qEnvironmentVariable("ANGRY_SCREENSHOT");
             if (!shot.isEmpty())
                 QVERIFY(w.grab().save(shot + ".notice.png"));
-            const int end = w.notice->mapTo(&w, QPoint(w.notice->width(), 0)).x();
+            const int end = w.age->mapTo(&w, QPoint(w.age->width(), 0)).x();
+            QVERIFY(w.notice->x() < w.age->x());
             QVERIFY2(end > w.width() - 20, qPrintable(QString::number(end)));
             // Only for a moment, and the rest stays.
             QTRY_VERIFY(!told(w));
-            QVERIFY2(w.status->text().contains(" found  |  indexed "), qPrintable(w.status->text()));
+            QVERIFY(w.age->isVisible() && !w.status->text().isEmpty());
             QVERIFY(!on.exists() && !QFile::exists(dir.path() + "/timer"));
             QVERIFY(!QFile::exists(dir.path() + "/lingers"));
             w.openSettings();
@@ -205,6 +213,30 @@ case "$1" in show-user) [ ! -e lingers ] || echo Linger=yes;; enable-linger) tou
         w.close();
     }
 
+    void sortsByKey() {
+        Window w;
+        w.show();
+        QTRY_VERIFY(w.model->rowCount() > 5);
+        w.input->setText("films mkv");
+        const auto *header = w.table->horizontalHeader();
+        // As a click does, from the search box and from the results.
+        for (int column = 0; column < ResultsModel::ColumnCount; ++column) {
+            w.input->setFocus();
+            QTest::keyClick(w.input, Qt::Key(Qt::Key_F1 + column));
+            QCOMPARE(header->sortIndicatorSection(), column);
+            const Qt::SortOrder first = header->sortIndicatorOrder();
+            w.table->setFocus();
+            QTest::keyClick(w.table, Qt::Key(Qt::Key_F1 + column));
+            QCOMPARE(header->sortIndicatorSection(), column);
+            QVERIFY(header->sortIndicatorOrder() != first);
+        }
+        QTest::keyClick(&w, Qt::Key_F3);
+        QTRY_COMPARE(names(w), QStringList({"big.mkv", "mid.mkv", "small.mkv"}));
+        QTest::keyClick(&w, Qt::Key_F3);
+        QTRY_COMPARE(names(w), QStringList({"small.mkv", "mid.mkv", "big.mkv"}));
+        QCOMPARE(w.model->headerData(2, Qt::Horizontal, Qt::ToolTipRole).toString(), QString("Sort (F3)"));
+    }
+
     void filtersByKind() {
         Window w;
         w.show();
@@ -220,11 +252,17 @@ case "$1" in show-user) [ ! -e lingers ] || echo Linger=yes;; enable-linger) tou
         w.input->setText("films");
         QTRY_COMPARE(w.model->rowCount(), 3);
         w.updateButton->click();
-        QVERIFY(!w.outcome->isVisible());
+        const auto lit = [&w] { return w.age->property("lit").toBool(); };
+        QVERIFY(!lit() && !w.age->isVisible());
         QTRY_VERIFY(w.updateButton->isEnabled());
-        QTRY_VERIFY(w.outcome->isVisible());
-        QCOMPARE(w.outcome->text(), QString::fromUtf8("\u2713 Indexing done"));
-        QVERIFY(!w.outcome->property("problems").toBool());
+        QTRY_VERIFY(lit());
+        QCOMPARE(w.age->text(), QString("indexed just now"));
+        QCOMPARE(w.status->text(), QString("3"));
+        QVERIFY(!w.outcome->isVisible());
+        // Only the color changes.
+        const QRect place = w.age->geometry();
+        QTRY_VERIFY_WITH_TIMEOUT(!lit(), 4500);
+        QCOMPARE(w.age->geometry(), place);
         QTest::qWait(300);
         QCOMPARE(w.model->rowCount(), 3);
         QTest::keyClick(&w, Qt::Key_2, Qt::ControlModifier);
@@ -252,6 +290,14 @@ case "$1" in show-user) [ ! -e lingers ] || echo Linger=yes;; enable-linger) tou
         QTest::keyClick(w.input, Qt::Key_Left);
         QCOMPARE(w.input->cursorPosition(), 2);
         QCOMPARE(w.filters->checkedId(), 0);
+        w.input->setText("films mkv");
+        for (const auto &[key, mods, at] : {std::tuple(Qt::Key_Home, Qt::NoModifier, 0),
+                                            std::tuple(Qt::Key_Right, Qt::ControlModifier, 6),
+                                            std::tuple(Qt::Key_End, Qt::NoModifier, 9),
+                                            std::tuple(Qt::Key_Left, Qt::ControlModifier, 6)}) {
+            QTest::keyClick(w.input, key, mods);
+            QCOMPARE(w.input->cursorPosition(), at);
+        }
         w.input->clear();
         QTRY_COMPARE(w.model->rowCount(), all);
     }
@@ -287,10 +333,52 @@ case "$1" in show-user) [ ! -e lingers ] || echo Linger=yes;; enable-linger) tou
         QVERIFY(w.input->hasFocus());
 
         w.input->setText("^b.*v$");
-        w.toggleRegex();
+        w.switchSearch();
+        w.switchSearch();
         QTRY_COMPARE(names(w), QStringList({"big.mkv"}));
         w.input->setText("(");
         QTRY_VERIFY2(w.status->text().contains("unclosed"), qPrintable(w.status->text()));
+    }
+
+    void switchesAndRemembersTheSearch() {
+        const auto sign = [](Window &w) {
+            auto *label = w.findChild<QLabel *>("by");
+            const auto *header = w.findChild<ResultsHeader *>();
+            QString lit = label->isVisible() ? label->text() : QString();
+            for (int column = 0; column < 4; ++column)
+                lit += header->searched(column) ? '+' : '-';
+            return lit;
+        };
+        {
+            Window w;
+            w.show();
+            QTRY_VERIFY(w.model->rowCount() > 5);
+            QCOMPARE(sign(w), QString("-+--"));
+            w.input->setText("films");
+            QTRY_VERIFY2(w.status->text().toInt() > 1, qPrintable(w.status->text()));
+            QTest::keyClick(w.input, Qt::Key_F8);
+            QCOMPARE(sign(w), QString("+---"));
+            QTRY_COMPARE(names(w), QStringList({"films"}));
+            QCOMPARE(w.status->text(), QString("1"));
+            w.close();
+        }
+        {
+            Window w;
+            w.show();
+            QCOMPARE(sign(w), QString("+---"));
+            QTRY_VERIFY(w.model->rowCount() > 5);
+            w.input->setText("films");
+            QTRY_COMPARE(names(w), QStringList({"films"}));
+            QTest::keyClick(w.input, Qt::Key_F8);
+            QCOMPARE(sign(w), QString("regex+---"));
+            QTest::keyClick(w.input, Qt::Key_F8);
+            QCOMPARE(sign(w), QString("-+--"));
+            QTRY_VERIFY(w.model->rowCount() > 1);
+            w.close();
+        }
+        Window w;
+        w.show();
+        QCOMPARE(sign(w), QString("-+--"));
     }
 
     void copiesAndDrags() {
@@ -662,7 +750,7 @@ case "$1" in show-user) [ ! -e lingers ] || echo Linger=yes;; enable-linger) tou
                 w.table->viewport()->repaint();
                 qInfo("column %d %-10s %8d rows, shown after %6.1f ms, painted in %5.1f ms, %s", column, text,
                       w.model->rowCount(), shown / 1e6, (timer.nsecsElapsed() - shown) / 1e6,
-                      qPrintable(w.status->text().section('|', 0, 0)));
+                      qPrintable(w.status->text()));
             }
         }
     }
@@ -726,12 +814,14 @@ case "$1" in show-user) [ ! -e lingers ] || echo Linger=yes;; enable-linger) tou
             QVERIFY(s->grab().save(shots + styles[style] + ".settings.png"));
             delete s;
         }
-        w.toggleRegex();
+        w.switchSearch();
+        w.input->setText("dune");
+        QTRY_COMPARE(w.model->rowCount(), 15);
+        QTest::qWait(100);
+        QVERIFY(w.grab().save(shots + ".name.png"));
+        w.switchSearch();
         w.input->setText("^d.*k");
         QTRY_COMPARE(w.model->rowCount(), 3);
-        w.outcome->setProperty("problems", true);
-        w.outcome->setText("! Indexing had problems");
-        w.outcome->style()->polish(w.outcome);
         w.outcome->show();
         QTest::qWait(100);
         QVERIFY(w.grab().save(shots + ".regex.png"));
@@ -759,8 +849,13 @@ case "$1" in show-user) [ ! -e lingers ] || echo Linger=yes;; enable-linger) tou
             Window w;
             w.show();
             QTRY_VERIFY(w.model->rowCount() > 5);
+            // A problem: there is nothing to index for a moment.
+            QVERIFY(QDir().rename(root, root + "-away"));
             w.updateButton->click();
+            QTRY_VERIFY(w.updateButton->isEnabled());
+            QVERIFY(QDir().rename(root + "-away", root));
             QTRY_VERIFY(w.outcome->isVisible());
+            QVERIFY(!w.age->property("lit").toBool());
             QTest::qWait(50);
             if (!shots.isEmpty())
                 QVERIFY(w.grab().save(shots + ".pill" + QString::number(size) + ".png"));

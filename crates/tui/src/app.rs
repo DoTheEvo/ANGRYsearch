@@ -1,10 +1,11 @@
 //! State and key handling. Slow work is returned as an `Action` for `main`.
 
 use crate::other;
-use angrysearch_core::{Index, Kind, SortBy};
-use angrysearch_engine::{Event, Session};
+use angrysearch_core::{Index, Kind, SearchBy, SortBy};
+use angrysearch_engine::{Event, Session, left_out};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -35,6 +36,8 @@ pub struct Status {
     /// Folders and files of each area. Counting takes a moment, so once per index.
     pub counts: Vec<(usize, usize)>,
     pub index: Option<Arc<Index>>,
+    /// Network drives that are not indexed.
+    pub left_out: Vec<PathBuf>,
     /// When systemd was last asked.
     pub asked: Instant,
     /// The buttons: hourly updates, editing the settings, and rebuilding the index.
@@ -56,7 +59,7 @@ pub struct App {
     pub input: String,
     /// Byte position in `input`.
     pub cursor: usize,
-    pub regex: bool,
+    pub by: SearchBy,
     pub selected: usize,
     pub top: usize,
     /// The pending search was asked for, so the list starts from the top.
@@ -68,6 +71,10 @@ pub struct App {
     /// Which of them waits to be told where to go: yazi, or a shell.
     pub in_yazi: bool,
     pub can_cd: bool,
+    /// Whether there is a program that opens files, which servers do not have.
+    pub can_open: bool,
+    /// The Linux console itself, without a terminal program.
+    pub bare_console: bool,
 }
 
 impl App {
@@ -76,10 +83,10 @@ impl App {
             status: None,
             settings_problem: String::new(),
             editor_problem: String::new(),
+            by: session.next_start_by(),
             session,
             input: String::new(),
             cursor: 0,
-            regex: false,
             selected: 0,
             top: 0,
             reset_selection: false,
@@ -88,6 +95,8 @@ impl App {
             last_click: None,
             in_yazi: false,
             can_cd: false,
+            can_open: true,
+            bare_console: false,
         }
     }
 
@@ -104,6 +113,7 @@ impl App {
         }
         if status.asked.elapsed() > Duration::from_secs(2) {
             status.asked = Instant::now();
+            status.left_out = left_out(&self.session.config);
             self.session.check_timer();
         }
     }
@@ -113,6 +123,7 @@ impl App {
         self.status = Some(Status {
             counts: Vec::new(),
             index: None,
+            left_out: left_out(&self.session.config),
             asked: Instant::now(),
             hourly: Rect::default(),
             edit: Rect::default(),
@@ -204,7 +215,14 @@ impl App {
                 _ => self.open(),
             };
         }
-        if self.can_cd { self.go_to() } else { self.open() }
+        if self.can_cd {
+            return self.go_to();
+        }
+        if !self.can_open && self.session.entry(self.selected).is_some() {
+            self.session.note = "Enter needs a one-time setup to go there, see: angry --help".into();
+            return Action::None;
+        }
+        self.open()
     }
 
     /// Or else Enter opens files.
@@ -284,7 +302,7 @@ impl App {
             KeyCode::Esc => return Action::Quit,
             KeyCode::F(n @ 1..=4) => return self.sort(SortBy::ALL[usize::from(n) - 1]),
             KeyCode::F(8) => {
-                self.regex = !self.regex;
+                self.by = self.by.next();
                 return self.edited();
             }
             KeyCode::Enter if shift || alt => return self.show_location(),
@@ -297,9 +315,17 @@ impl App {
             KeyCode::Down => self.select(self.selected + 1),
             KeyCode::PageUp => self.select(self.selected.saturating_sub(page)),
             KeyCode::PageDown => self.select(self.selected + page),
-            KeyCode::Home => self.select(0),
-            KeyCode::End => self.select(usize::MAX),
+            KeyCode::Home if ctrl => self.select(0),
+            KeyCode::End if ctrl => self.select(usize::MAX),
 
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::End => self.cursor = self.input.len(),
+            KeyCode::Left if ctrl => self.cursor = self.word_before(),
+            KeyCode::Right if ctrl => {
+                let rest = &self.input[self.cursor..];
+                let after = rest.trim_start_matches(|c: char| !c.is_whitespace()).trim_start();
+                self.cursor = self.input.len() - after.len();
+            }
             KeyCode::Left => self.cursor = self.before_cursor(),
             KeyCode::Right => {
                 self.cursor += self.input[self.cursor..].chars().next().map_or(0, char::len_utf8);
@@ -333,9 +359,14 @@ impl App {
         Action::None
     }
 
-    fn delete_word(&mut self) -> Action {
+    /// Where the word before the cursor starts.
+    fn word_before(&self) -> usize {
         let kept = self.input[..self.cursor].trim_end();
-        let from = kept.char_indices().rfind(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
+        kept.char_indices().rfind(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8())
+    }
+
+    fn delete_word(&mut self) -> Action {
+        let from = self.word_before();
         self.input.drain(from..self.cursor);
         self.cursor = from;
         self.edited()
